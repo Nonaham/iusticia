@@ -1498,7 +1498,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 Promise.resolve(AB.ready).then(() => initSync());
 
 /* ====================== verzia a aktualizácia aplikácie ====================== */
-const APP_VERSION = '2026-12-02 · telefón';
+const APP_VERSION = '2026-12-03 · prehliadač dokumentov';
 function updateSettingsHtml() {
   return `<section class="card"><h2>🔄 Aktualizácia aplikácie</h2><p class="muted small">Verzia v tomto zariadení: <b>${APP_VERSION}</b>. Ak si na web nahral novú verziu a telefón ukazuje starú, klikni na tlačidlo – vymaže sa len uložená kópia stránky, tvoje dáta ostanú.</p><button class="btn primary" data-act="app-update">Aktualizovať aplikáciu</button></section>`;
 }
@@ -1506,3 +1506,141 @@ A['app-update'] = async () => {
   try { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k); } catch (e) { }
   toast('Aktualizujem…'); setTimeout(() => location.reload(), 400);
 };
+/* ====================== PREHLIADAČ DOKUMENTOV ====================== */
+const scriptCache = {};
+function loadScript(src) {
+  return scriptCache[src] || (scriptCache[src] = new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = src; s.onload = res;
+    s.onerror = () => { delete scriptCache[src]; rej(new Error('Nepodarilo sa načítať súčasť prehliadača (' + src + ')')); }; document.head.append(s);
+  }));
+}
+function viewKind(d) {
+  const e = extOf(d.name), t = d.type || '';
+  if (e === 'pdf' || t === 'application/pdf') return 'pdf';
+  if (t.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(e)) return 'image';
+  if (t.startsWith('audio/') || ['mp3', 'm4a', 'wav', 'ogg'].includes(e)) return 'audio';
+  if (t.startsWith('video/') || ['mp4', 'webm', 'mov'].includes(e)) return 'video';
+  if (e === 'docx') return 'docx'; if (e === 'pptx') return 'pptx'; if (e === 'xlsx') return 'xlsx'; if (e === 'csv') return 'csv';
+  if (['txt', 'md', 'json', 'log'].includes(e) || t === 'text/plain') return 'text';
+  if (['doc', 'html', 'htm'].includes(e)) return 'dochtml';
+  return 'none';
+}
+const nonePanel = (d, why) => `<div class="vnone"><div class="vbig">${docIcon(d)}</div><h3>${esc(d.name)}</h3><p>${why || 'Tento typ súboru sa nedá zobraziť priamo v aplikácii.'}</p><button class="btn primary" data-v="dl">⬇ Stiahnuť súbor</button></div>`;
+const tableHtml = rows => { const w = Math.max(0, ...rows.map(r => r.length)); return `<div class="vtablewrap"><table class="vtable">${rows.map((r, i) => `<tr>${Array.from({ length: w }, (_, c) => `<${i === 0 ? 'th' : 'td'}>${esc(r[c] ?? '')}</${i === 0 ? 'th' : 'td'}>`).join('')}</tr>`).join('')}</table></div>`; };
+
+async function xlsxRows(blob) {
+  const z = await unzip(await blob.arrayBuffer()), ss = [], sst = await z.read('xl/sharedStrings.xml');
+  if (sst) [...xmlDoc(sst).getElementsByTagName('si')].forEach(si => ss.push([...si.getElementsByTagName('t')].map(t => t.textContent).join('')));
+  const sheet = z.names.filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort()[0]; if (!sheet) throw new Error('Toto nie je platný XLSX súbor.');
+  const rows = [];
+  for (const row of xmlDoc(await z.read(sheet)).getElementsByTagName('row')) {
+    const r = [];
+    for (const c of row.getElementsByTagName('c')) {
+      let col = 0; for (const ch of (c.getAttribute('r') || '').replace(/\d+/g, '')) col = col * 26 + ch.charCodeAt(0) - 64; col--;
+      const v = c.getElementsByTagName('v')[0]?.textContent ?? c.getElementsByTagName('t')[0]?.textContent ?? '';
+      r[col < 0 ? r.length : col] = c.getAttribute('t') === 's' ? (ss[+v] ?? '') : v;
+    }
+    rows.push(r); if (rows.length >= 500) break;
+  }
+  return rows;
+}
+async function pptxSlideList(blob) {
+  const z = await unzip(await blob.arrayBuffer()), num = s => +s.match(/(\d+)\.xml$/)[1], out = [];
+  for (const n of z.names.filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => num(a) - num(b)))
+    out.push([...xmlDoc(await z.read(n)).getElementsByTagName('a:p')].map(p => [...p.getElementsByTagName('a:t')].map(t => t.textContent).join('')).filter(Boolean));
+  if (!out.length) throw new Error('Toto nie je platný PPTX súbor.'); return out;
+}
+
+/* ---- PDF: vlastný prehliadač (PDF.js) s lenivým vykresľovaním stránok ---- */
+async function renderPdf(body, d, ctl) {
+  if (d.size > 90 * 1048576) return renderNativePdf(body, d, ctl, 'Súbor je veľmi veľký, preto sa otvoril v prehliadači PDF vášho zariadenia.');
+  await loadScript('vendor/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await d.blob.arrayBuffer()) }).promise;
+  ctl.cleanup.push(() => { try { pdf.destroy(); } catch (e) { } });
+  body.classList.add('pdf');
+  body.innerHTML = `<div class="pdftool"><button class="pbtn" data-z="out" title="Oddialiť">−</button><span id="zv" class="zv">100 %</span><button class="pbtn" data-z="in" title="Približiť">＋</button><button class="pbtn" data-z="fit" title="Prispôsobiť šírke">↔ Šírka</button><span class="sp"></span><span class="muted small">Strana</span><input id="pgn" type="number" min="1" max="${pdf.numPages}" value="1"><span class="muted small">/ ${pdf.numPages}</span></div><div class="pdfpages" id="pdfp"></div>`;
+  const wrap = $('#pdfp', body), n = pdf.numPages, first = await pdf.getPage(1), v1 = first.getViewport({ scale: 1 }), dpr = Math.min(2, window.devicePixelRatio || 1), els = [];
+  const fit = () => Math.max(0.3, (wrap.clientWidth - 56) / v1.width), fit0 = fit();
+  let scale = Math.min(1.8, fit());
+  const draw = async w => {
+    if (w._tok) return; const tok = w._tok = {}, i = +w.dataset.p;
+    try {
+      const page = i === 1 ? first : await pdf.getPage(i), vp = page.getViewport({ scale });
+      if (w._tok !== tok) return;
+      w.style.width = Math.round(vp.width) + 'px'; w.style.height = Math.round(vp.height) + 'px';
+      const cv = document.createElement('canvas'); cv.width = Math.round(vp.width * dpr); cv.height = Math.round(vp.height * dpr); cv.style.width = '100%'; cv.style.height = '100%';
+      w.append(cv); await page.render({ canvasContext: cv.getContext('2d'), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
+      if (w._tok !== tok) return;
+      const tl = document.createElement('div'); tl.className = 'textLayer'; tl.style.setProperty('--scale-factor', vp.scale); w.append(tl);
+      pdfjsLib.renderTextLayer({ textContentSource: await page.getTextContent(), container: tl, viewport: vp, textDivs: [] });
+    } catch (e) { }
+  };
+  const undraw = w => { w._tok = null; w.innerHTML = ''; };
+  const io = new IntersectionObserver(es => es.forEach(en => en.isIntersecting ? draw(en.target) : undraw(en.target)), { root: wrap, rootMargin: '800px 0px' });
+  const label = () => { $('#zv', body).textContent = Math.round(scale / fit0 * 100) + ' %'; };
+  const layout = () => { io.disconnect(); wrap.innerHTML = ''; els.length = 0; for (let i = 1; i <= n; i++) { const w = document.createElement('div'); w.className = 'pgw'; w.dataset.p = i; w.style.width = Math.round(v1.width * scale) + 'px'; w.style.height = Math.round(v1.height * scale) + 'px'; wrap.append(w); els.push(w); io.observe(w); } label(); };
+  const curPage = () => { let c = 1; for (let i = 0; i < els.length; i++) { if (els[i].offsetTop <= wrap.scrollTop + 60) c = i + 1; else break; } return c; };
+  const zoomTo = ns => { const p = curPage(); scale = Math.max(0.3, Math.min(4, ns)); layout(); wrap.scrollTop = els[p - 1].offsetTop - 8; };
+  layout();
+  let tick = false; wrap.addEventListener('scroll', () => { if (tick) return; tick = true; requestAnimationFrame(() => { tick = false; const el = $('#pgn', body); if (el && document.activeElement !== el) el.value = curPage(); }); }, { passive: true });
+  $('#pgn', body).addEventListener('change', e => { const p = Math.max(1, Math.min(n, +e.target.value || 1)); wrap.scrollTop = els[p - 1].offsetTop - 8; });
+  body.addEventListener('click', e => { const z = e.target.closest('[data-z]')?.dataset.z; if (!z) return; zoomTo(z === 'in' ? scale * 1.2 : z === 'out' ? scale / 1.2 : fit()); });
+  ctl.cleanup.push(() => io.disconnect());
+}
+function renderNativePdf(body, d, ctl, note) {
+  const url = URL.createObjectURL(d.blob); ctl.url = url; ctl.cleanup.push(() => URL.revokeObjectURL(url));
+  body.innerHTML = (note ? `<div class="vnote">${esc(note)}</div>` : '') + `<iframe class="vframe" src="${url}"></iframe>`;
+}
+
+/* ---- hlavné okno ---- */
+async function openViewer(d, list) {
+  const lst = list || filteredDocs(), i = lst.findIndex(x => x.id === d.id), kind = viewKind(d);
+  document.querySelector('dialog.viewer')?.close();
+  const ctl = { cleanup: [], url: '' }, dlg = document.createElement('dialog'); dlg.className = 'viewer';
+  const folder = folderOf(d) ? `<span>📁 ${esc(fPathName(folderOf(d)))}</span>` : '';
+  dlg.innerHTML = `<header class="vhead"><div class="vic">${docIcon(d)}</div><div class="vti"><h3 title="${esc(d.name)}">${esc(d.name)}</h3><div class="vmeta">${chip(d.subjectId)}${d.cat ? `<span class="chip" style="--c:#aaa">${esc(d.cat)}</span>` : ''}${folder}<span>${fmtSize(d.size)} · ${fmtDate(ymd(new Date(d.added)))}</span></div></div>
+  <div class="vact">${lst.length > 1 ? `<button class="vbtn" data-v="prev" title="Predchádzajúci dokument" ${i <= 0 ? 'disabled' : ''}>◀</button><button class="vbtn" data-v="next" title="Ďalší dokument" ${i >= lst.length - 1 ? 'disabled' : ''}>▶</button>` : ''}
+  <button class="vbtn" data-v="ai" title="Vytvoriť kartičky (AI)">✨<span> Kartičky</span></button>${editKind(d) ? '<button class="vbtn" data-v="edit" title="Upraviť obsah">✎<span> Upraviť</span></button>' : ''}
+  ${['pdf', 'image', 'text', 'video', 'audio'].includes(kind) ? '<button class="vbtn" data-v="tab" title="Otvoriť v novej karte (tlač)">↗<span> Nová karta</span></button>' : ''}
+  <button class="vbtn" data-v="dl" title="Stiahnuť">⬇<span> Stiahnuť</span></button><button class="vbtn x" data-v="close" title="Zavrieť (Esc)">✕</button></div></header>
+  <div class="vbody" id="vbody"><div class="vload"><div class="spin"></div>Načítavam dokument…</div></div>`;
+  document.body.append(dlg); dlg.showModal();
+  dlg.addEventListener('close', () => { ctl.cleanup.forEach(f => { try { f(); } catch (e) { } }); dlg.remove(); });
+  dlg.addEventListener('click', async e => {
+    if (e.target === dlg) return dlg.close();
+    const v = e.target.closest('[data-v]')?.dataset.v; if (!v) return;
+    if (v === 'close') dlg.close();
+    else if (v === 'dl') downloadBlob(d.blob, d.name);
+    else if (v === 'tab') { const u = ctl.url || URL.createObjectURL(d.blob); window.open(u, '_blank', 'noopener'); }
+    else if (v === 'ai') { dlg.close(); aiCardsDialog(d.id); }
+    else if (v === 'edit') { dlg.close(); docEditor(d); }
+    else if (v === 'prev' || v === 'next') { const nd = lst[i + (v === 'next' ? 1 : -1)]; if (nd && await ensureBlob(nd)) { if (nd.editable === 'rich') { dlg.close(); docEditor(nd); } else openViewer(nd, lst); } }
+  });
+  const body = $('#vbody', dlg);
+  try {
+    if (kind === 'pdf') await renderPdf(body, d, ctl);
+    else if (kind === 'image') { const u = URL.createObjectURL(d.blob); ctl.url = u; ctl.cleanup.push(() => URL.revokeObjectURL(u)); body.innerHTML = `<div class="vimg"><img src="${u}" alt="${esc(d.name)}"></div>`; body.querySelector('img').onclick = e => e.target.classList.toggle('full'); }
+    else if (kind === 'audio' || kind === 'video') { const u = URL.createObjectURL(d.blob); ctl.url = u; ctl.cleanup.push(() => URL.revokeObjectURL(u)); body.innerHTML = `<div class="vmedia">${kind === 'audio' ? `<div class="vbig">🎧</div><audio controls src="${u}"></audio>` : `<video controls src="${u}"></video>`}</div>`; }
+    else if (kind === 'docx') {
+      await loadScript('vendor/mammoth.browser.min.js');
+      const r = await mammoth.convertToHtml({ arrayBuffer: await d.blob.arrayBuffer() });
+      body.innerHTML = `<article class="paper">${sanitize(r.value) || '<p class="muted">Dokument je prázdny.</p>'}</article>`;
+    }
+    else if (kind === 'pptx') {
+      const sl = await pptxSlideList(d.blob);
+      body.innerHTML = `<div class="vslides">${sl.map((p, k) => `<section class="slide"><div class="sn">${k + 1}</div><h4>${esc(p[0] || '(bez názvu)')}</h4>${p.length > 1 ? `<ul>${p.slice(1).map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}</section>`).join('')}</div><div class="vnote" style="margin:0 auto 20px;max-width:900px">Zobrazuje sa text snímok. Obrázky, grafy a animácie uvidíš po stiahnutí v PowerPointe.</div>`;
+    }
+    else if (kind === 'xlsx') body.innerHTML = tableHtml(await xlsxRows(d.blob)) + '<div class="vnote">Zobrazuje sa prvý hárok (najviac 500 riadkov).</div>';
+    else if (kind === 'csv') { const t = (await d.blob.text()).replace(/^﻿/, ''), first = t.split('\n')[0], dl = [';', ',', '\t'].map(c => [c, first.split(c).length]).sort((a, b) => b[1] - a[1])[0][0]; body.innerHTML = tableHtml(csvRows(t, dl).slice(0, 500)); }
+    else if (kind === 'text') { body.innerHTML = `<article class="paper txt">${esc(await d.blob.text())}</article>`; }
+    else if (kind === 'dochtml') {
+      const t = await d.blob.text();
+      body.innerHTML = /<(html|body)/i.test(t) ? `<article class="paper">${sanitize(new DOMParser().parseFromString(t, 'text/html').body.innerHTML)}</article>` : nonePanel(d, 'Starý formát Word (.doc) sa nedá zobraziť priamo. Ulož ho vo Worde ako .docx alebo PDF, alebo ho stiahni.');
+    }
+    else body.innerHTML = nonePanel(d);
+  } catch (e) {
+    if (kind === 'pdf') renderNativePdf(body, d, ctl, 'Vlastné zobrazenie PDF zlyhalo, otvoril som ho v prehliadači zariadenia.');
+    else body.innerHTML = nonePanel(d, 'Dokument sa nepodarilo zobraziť (' + esc(e.message) + '). Môžeš ho stiahnuť.');
+  }
+}
+previewDoc = d => { openViewer(d); };
