@@ -257,7 +257,15 @@ function vTT() {
   <button class="btn" data-act="tt-import">📥 Importovať (.ics / .csv)</button><button class="btn" data-act="tt-template">CSV šablóna</button>
   ${S.lessons.length ? '<button class="btn danger" data-act="tt-clear">Vymazať rozvrh</button>' : ''}<button class="btn primary" data-act="les-add">＋ Pridať hodinu</button></div></header>
   ${S.lessons.length ? '' : `<section class="card" style="margin-bottom:18px"><h2>Ako dostať rozvrh dovnútra?</h2><ol class="muted" style="line-height:1.8"><li><b>Súbor kalendára (.ics)</b> – ak ti škola/AIS umožňuje export rozvrhu do kalendára, stiahni súbor a klikni na „Importovať“.</li><li><b>Tabuľka (.csv)</b> – stiahni „CSV šablónu“, otvor ju v Exceli, vypíš hodiny (stĺpce: deň, od, do, predmet, miestnosť, vyučujúci, typ) a importuj.</li><li><b>Ručne</b> – tlačidlo „Pridať hodinu“. Predmety sa pri importe vytvoria automaticky.</li></ol></section>`}
-  <section class="card ttwrap"><div class="tt" style="--n:${days.length}"><div style="display:contents">${head}</div><div class="hrs" style="height:${H}px">${hrs}</div>${cols}</div></section>`;
+  <section class="card ttwrap"><div class="tt" style="--n:${days.length}"><div style="display:contents">${head}</div><div class="hrs" style="height:${H}px">${hrs}</div>${cols}</div></section>${ttMobile()}`;
+}
+function ttMobile() {          // rozvrh ako zoznam po dňoch (zobrazuje sa len na telefóne)
+  const td = wd(new Date()), days = [0, 1, 2, 3, 4, 5, 6].filter(d => d < 5 || S.lessons.some(l => l.day === d));
+  return `<div class="ttm">${days.map(d => {
+    const ls = S.lessons.filter(l => l.day === d).sort((a, b) => tmin(a.start) - tmin(b.start));
+    return `<section class="card ${d === td ? 'today' : ''}"><div class="ch"><h2>${DAYS[d]}${d === td ? ' <span class="live-tag" style="background:var(--gold);color:#1b1608">DNES</span>' : ''}</h2><span class="muted small">${ls.length} ${pl(ls.length, ['hodina', 'hodiny', 'hodín'])}</span></div>
+    ${ls.length ? ls.map(l => { const s = subj(l.subjectId); return `<div class="les" data-act="les-edit" data-id="${l.id}" style="--c:${lessonColor(l)};cursor:pointer"><div class="tm">${l.start}–${l.end}</div><div class="bar"></div><div style="flex:1;min-width:0"><b>${esc(s?.name || '?')}</b><div class="muted small">${esc(l.kind)}${l.room ? ' · ' + esc(l.room) : ''}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div></div>`; }).join('') : '<div class="muted small">Voľný deň</div>'}</section>`;
+  }).join('')}</div>`;
 }
 function lessonForm(l) {
   if (subjectsNeeded()) return;
@@ -537,7 +545,7 @@ function vNotes() {
   <select style="width:auto" data-input="note-subj">${subjOpts().map(([v, l]) => `<option value="${v}" ${n.subjectId === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
   <button class="icon" data-act="note-pin" title="${n.pin ? 'Odopnúť' : 'Pripnúť navrch'}" style="${n.pin ? 'background:var(--gold-soft)' : ''}">📌</button><button class="icon" data-act="note-doc" title="Stiahnuť ako Word (.doc)">📄</button><button class="icon" data-act="note-print" title="Tlačiť / uložiť ako PDF">🖨</button><button class="icon" data-act="note-del" title="Zmazať">🗑</button></div>
   ${toolbar}<div id="ned" class="ned" contenteditable="true" spellcheck="true" lang="sk" data-ph="Sem píš… Tab = odsadenie, Ctrl+B = tučné">${noteHtml(n)}</div><div class="muted small" id="nstat" style="margin-top:6px">${statText(n)}</div>`
-      : '<div class="empty"><b>📝</b>Vyber poznámku vľavo alebo vytvor novú.</div>'}</section></div>`;
+      : '<div class="empty"><b>📝</b>Vyber poznámku zo zoznamu alebo vytvor novú.</div>'}</section></div>`;
 }
 let nRange = null, nTimer = null;
 document.addEventListener('selectionchange', () => { const ed = $('#ned'), s = getSelection(); if (ed && s.rangeCount && ed.contains(s.anchorNode)) { nRange = s.getRangeAt(0).cloneRange(); updToolbar(); } });
@@ -687,7 +695,7 @@ function vSettings() {
   : 'showDirectoryPicker' in window ? `<p class="muted small">Vyber priečinok na disku (najlepšie nový, napr. <code>Iustitia-zaloha</code> – nie priamo Dokumenty/Plocha). Do neho sa každých 10 minút uloží <code>iustitia-auto-zaloha.json</code> (úlohy, kalendár, rozvrh, poznámky…), raz denne aj súbor s dátumom a všetky dokumenty ako bežné súbory v podpriečinku <code>dokumenty</code>. Po otvorení stránky treba raz kliknúť a povoliť prístup.</p>
   <p id="abinfo" class="small"><b>${AB.handle ? '✅ Priečinok: ' + esc(AB.handle.name) : '❌ Auto-záloha je vypnutá'}</b>${AB.last ? ' · posledná záloha ' + new Date(AB.last).toLocaleTimeString('sk-SK') : ''}</p>
   <div class="row wrap"><button class="btn primary" data-act="ab-pick">📂 Vybrať priečinok</button>${AB.handle ? '<button class="btn" data-act="ab-now">Zálohovať teraz</button><button class="btn danger" data-act="ab-off">Vypnúť</button>' : ''}</div>` : '<p class="muted small">Tento prehliadač (napr. Brave) nepodporuje zápis do priečinka. Zatvor túto kartu, dvojklikom spusti <code>Spustit.bat</code> v priečinku aplikácie a stránka sa otvorí na adrese localhost:8765 – tam auto-záloha funguje.</p>'}</section>
-  ${syncSettingsHtml()}${aiSettingsHtml()}<section class="card"><h2>🧪 Ukážkové dáta</h2><p class="muted small">Chceš vidieť, ako to vyzerá naplnené? Pridá niekoľko úloh, udalostí, hodín a kartičiek.</p><button class="btn" data-act="demo">Pridať ukážkové dáta</button></section>
+  ${syncSettingsHtml()}${aiSettingsHtml()}${updateSettingsHtml()}<section class="card"><h2>🧪 Ukážkové dáta</h2><p class="muted small">Chceš vidieť, ako to vyzerá naplnené? Pridá niekoľko úloh, udalostí, hodín a kartičiek.</p><button class="btn" data-act="demo">Pridať ukážkové dáta</button></section>
   <section class="card"><h2>🗑 Nebezpečná zóna</h2><p class="muted small">Zmaže všetky úlohy, udalosti, rozvrh, poznámky, kartičky aj dokumenty.</p><button class="btn danger" data-act="wipe">Vymazať všetko</button></section></div>`;
 }
 async function exportAll() {
@@ -1488,3 +1496,13 @@ document.addEventListener('click', e => {
 /* offline režim (len cez HTTPS alebo localhost) */
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => { });
 Promise.resolve(AB.ready).then(() => initSync());
+
+/* ====================== verzia a aktualizácia aplikácie ====================== */
+const APP_VERSION = '2026-12-02 · telefón';
+function updateSettingsHtml() {
+  return `<section class="card"><h2>🔄 Aktualizácia aplikácie</h2><p class="muted small">Verzia v tomto zariadení: <b>${APP_VERSION}</b>. Ak si na web nahral novú verziu a telefón ukazuje starú, klikni na tlačidlo – vymaže sa len uložená kópia stránky, tvoje dáta ostanú.</p><button class="btn primary" data-act="app-update">Aktualizovať aplikáciu</button></section>`;
+}
+A['app-update'] = async () => {
+  try { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k); } catch (e) { }
+  toast('Aktualizujem…'); setTimeout(() => location.reload(), 400);
+};
