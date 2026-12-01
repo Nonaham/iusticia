@@ -437,3 +437,5 @@ dialog.viewer::backdrop{background:rgba(10,14,25,.68);backdrop-filter:blur(3px)}
   .pdfpages{padding:10px 6px 30px}
   .vslides{grid-template-columns:1fr;padding:12px}
 }
+.semh{font:700 21px var(--serif);margin:28px 0 12px;display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
+.semh .muted{font:500 13px var(--sans)}

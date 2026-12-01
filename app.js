@@ -74,7 +74,7 @@ let S = load();
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('⚠️ Nepodarilo sa uložiť dáta (plné úložisko?)'); } try { syncTouch(); } catch (e) { } }
 const subj = id => S.subjects.find(s => s.id === id);
 const chip = id => { const s = subj(id); return s ? `<span class="chip" style="--c:${s.color}">${esc(s.name)}</span>` : ''; };
-const subjOpts = (blankLabel = '— bez predmetu —') => (blankLabel ? [['', blankLabel]] : []).concat(S.subjects.map(s => [s.id, s.name]));
+const subjOpts = (blankLabel = '— bez predmetu —') => (blankLabel ? [['', blankLabel]] : []).concat(S.subjects.map(s => [s.id, s.name + (s.sem ? ' · ' + s.sem : '')]));
 
 const ui = {
   taskFilter: 'dnes', cal: { y: new Date().getFullYear(), m: new Date().getMonth() }, sel: today(),
@@ -177,7 +177,7 @@ function vDash() {
   const done = tt.filter(x => x.done).length;
   const exam = S.events.filter(e => e.kind === 'skuska' && e.date >= t).sort(evSort)[0];
   const mins = S.sessions.filter(s => s.date === t).reduce((a, s) => a + s.min, 0);
-  const les = S.lessons.filter(l => l.day === wd(now)).sort((a, b) => tmin(a.start) - tmin(b.start));
+  const les = lessonsFor(curSem()).filter(l => l.day === wd(now)).sort((a, b) => tmin(a.start) - tmin(b.start));
   const up = S.events.filter(e => e.date >= t && e.date <= addDays(t, 30)).sort(evSort).slice(0, 6);
   const mx = MAXIMS[dayOfYear(now) % MAXIMS.length];
   const nameBit = S.settings.name ? `, ${esc(S.settings.name)}` : '';
@@ -218,7 +218,7 @@ function vCal() {
     cells += `<div class="cell ${d.getMonth() !== m ? 'out' : ''} ${k === t ? 'today' : ''} ${k === ui.sel ? 'sel' : ''}" data-act="cal-sel" data-date="${k}"><div class="dn">${d.getDate()}</div>
     ${evs.slice(0, 3).map(e => `<div class="ev" style="--c:${(KINDS[e.kind] || KINDS.osobne)[1]}">${e.time ? e.time + ' ' : ''}${esc(e.title)}</div>`).join('')}${evs.length > 3 ? `<div class="more">+${evs.length - 3} ďalšie</div>` : ''}${tk ? `<div class="tdot">✓ ${tk} ${pl(tk, ['úloha', 'úlohy', 'úloh'])}</div>` : ''}</div>`;
   }
-  const sd = parse(ui.sel), les = S.lessons.filter(l => l.day === wd(sd)).sort((a, b) => tmin(a.start) - tmin(b.start)), tks = S.tasks.filter(x => x.date === ui.sel);
+  const sd = parse(ui.sel), les = lessonsFor(curSem(sd)).filter(l => l.day === wd(sd)).sort((a, b) => tmin(a.start) - tmin(b.start)), tks = S.tasks.filter(x => x.date === ui.sel);
   return `<header class="page-h"><div><p class="eyebrow">Plánovanie</p><h1>Kalendár</h1></div><button class="btn primary" data-act="ev-add" data-date="${ui.sel}">＋ Nová udalosť</button></header>
   <div class="calwrap"><section class="card"><div class="calhead"><div class="row"><button class="btn sm" data-act="cal-prev">‹</button><button class="btn sm" data-act="cal-next">›</button><button class="btn sm" data-act="cal-today">Dnes</button></div><h2>${MONTHS[m]} ${y}</h2>
   <div class="row wrap small muted" style="justify-content:flex-end">${Object.values(KINDS).map(k => `<span class="chip" style="--c:${k[1]}">${k[0]}</span>`).join('')}</div></div>
@@ -244,25 +244,26 @@ function evForm(e, date) {
 /* ====================== ROZVRH ====================== */
 function lessonColor(l) { return subj(l.subjectId)?.color || '#888'; }
 function vTT() {
-  const days = [0, 1, 2, 3, 4]; if (S.lessons.some(l => l.day === 5)) days.push(5); if (S.lessons.some(l => l.day === 6)) days.push(6);
-  let s0 = 7 * 60, e0 = 19 * 60; S.lessons.forEach(l => { s0 = Math.min(s0, Math.floor(tmin(l.start) / 60) * 60); e0 = Math.max(e0, Math.ceil(tmin(l.end) / 60) * 60); });
+  const sem = ui.ttSem || curSem(), LS = lessonsFor(sem), semTabs = `<div class="tabs">${['ZS', 'LS'].map(k => `<button class="tab ${sem === k ? 'on' : ''}" data-act="tt-sem" data-k="${k}">${SEMS[k][1]} ${SEMS[k][0]}<b>${lessonsFor(k).length}</b></button>`).join('')}</div>`;
+  const days = [0, 1, 2, 3, 4]; if (LS.some(l => l.day === 5)) days.push(5); if (LS.some(l => l.day === 6)) days.push(6);
+  let s0 = 7 * 60, e0 = 19 * 60; LS.forEach(l => { s0 = Math.min(s0, Math.floor(tmin(l.start) / 60) * 60); e0 = Math.max(e0, Math.ceil(tmin(l.end) / 60) * 60); });
   const PX = 0.95, H = (e0 - s0) * PX, now = new Date(), nm = now.getHours() * 60 + now.getMinutes(), td = wd(now);
   let hrs = ''; for (let m = s0; m <= e0; m += 60) hrs += `<i style="top:${(m - s0) * PX}px">${pad(m / 60)}:00</i>`;
   const head = `<div class="th"></div>` + days.map(d => `<div class="th ${d === td ? 'now' : ''}">${DAYS[d]}</div>`).join('');
   const cols = days.map(d => `<div class="tcol ${d === td ? 'now' : ''}" style="height:${H}px;--hp:${60 * PX}">
-    ${S.lessons.filter(l => l.day === d).map(l => { const s = subj(l.subjectId); return `<div class="lesson" data-act="les-edit" data-id="${l.id}" style="top:${(tmin(l.start) - s0) * PX}px;height:${(tmin(l.end) - tmin(l.start)) * PX - 2}px;--c:${lessonColor(l)}"><b>${esc(s?.name || '?')}</b><div class="lt">${l.start}–${l.end}${l.room ? ' · ' + esc(l.room) : ''}</div><div class="lt">${esc(l.kind)}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div>`; }).join('')}
+    ${LS.filter(l => l.day === d).map(l => { const s = subj(l.subjectId); return `<div class="lesson" data-act="les-edit" data-id="${l.id}" style="top:${(tmin(l.start) - s0) * PX}px;height:${(tmin(l.end) - tmin(l.start)) * PX - 2}px;--c:${lessonColor(l)}"><b>${esc(s?.name || '?')}</b><div class="lt">${l.start}–${l.end}${l.room ? ' · ' + esc(l.room) : ''}</div><div class="lt">${esc(l.kind)}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div>`; }).join('')}
     ${d === td && nm >= s0 && nm <= e0 ? `<div class="nowline" style="top:${(nm - s0) * PX}px"></div>` : ''}</div>`).join('');
   return `<header class="page-h"><div><p class="eyebrow">Týždeň</p><h1>Rozvrh</h1></div>
   <div class="row wrap"><input type="file" id="ttfile" hidden accept=".ics,.csv,.txt" data-change="tt-file">
   <button class="btn" data-act="tt-import">📥 Importovať (.ics / .csv)</button><button class="btn" data-act="tt-template">CSV šablóna</button>
-  ${S.lessons.length ? '<button class="btn danger" data-act="tt-clear">Vymazať rozvrh</button>' : ''}<button class="btn primary" data-act="les-add">＋ Pridať hodinu</button></div></header>
+  ${LS.length ? '<button class="btn danger" data-act="tt-clear">Vymazať rozvrh</button>' : ''}<button class="btn primary" data-act="les-add">＋ Pridať hodinu</button></div></header>
   ${S.lessons.length ? '' : `<section class="card" style="margin-bottom:18px"><h2>Ako dostať rozvrh dovnútra?</h2><ol class="muted" style="line-height:1.8"><li><b>Súbor kalendára (.ics)</b> – ak ti škola/AIS umožňuje export rozvrhu do kalendára, stiahni súbor a klikni na „Importovať“.</li><li><b>Tabuľka (.csv)</b> – stiahni „CSV šablónu“, otvor ju v Exceli, vypíš hodiny (stĺpce: deň, od, do, predmet, miestnosť, vyučujúci, typ) a importuj.</li><li><b>Ručne</b> – tlačidlo „Pridať hodinu“. Predmety sa pri importe vytvoria automaticky.</li></ol></section>`}
-  <section class="card ttwrap"><div class="tt" style="--n:${days.length}"><div style="display:contents">${head}</div><div class="hrs" style="height:${H}px">${hrs}</div>${cols}</div></section>${ttMobile()}`;
+  ${semTabs}<section class="card ttwrap"><div class="tt" style="--n:${days.length}"><div style="display:contents">${head}</div><div class="hrs" style="height:${H}px">${hrs}</div>${cols}</div></section>${ttMobile(LS)}`;
 }
-function ttMobile() {          // rozvrh ako zoznam po dňoch (zobrazuje sa len na telefóne)
-  const td = wd(new Date()), days = [0, 1, 2, 3, 4, 5, 6].filter(d => d < 5 || S.lessons.some(l => l.day === d));
+function ttMobile(LS) {          // rozvrh ako zoznam po dňoch (zobrazuje sa len na telefóne)
+  const td = wd(new Date()), days = [0, 1, 2, 3, 4, 5, 6].filter(d => d < 5 || LS.some(l => l.day === d));
   return `<div class="ttm">${days.map(d => {
-    const ls = S.lessons.filter(l => l.day === d).sort((a, b) => tmin(a.start) - tmin(b.start));
+    const ls = LS.filter(l => l.day === d).sort((a, b) => tmin(a.start) - tmin(b.start));
     return `<section class="card ${d === td ? 'today' : ''}"><div class="ch"><h2>${DAYS[d]}${d === td ? ' <span class="live-tag" style="background:var(--gold);color:#1b1608">DNES</span>' : ''}</h2><span class="muted small">${ls.length} ${pl(ls.length, ['hodina', 'hodiny', 'hodín'])}</span></div>
     ${ls.length ? ls.map(l => { const s = subj(l.subjectId); return `<div class="les" data-act="les-edit" data-id="${l.id}" style="--c:${lessonColor(l)};cursor:pointer"><div class="tm">${l.start}–${l.end}</div><div class="bar"></div><div style="flex:1;min-width:0"><b>${esc(s?.name || '?')}</b><div class="muted small">${esc(l.kind)}${l.room ? ' · ' + esc(l.room) : ''}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div></div>`; }).join('') : '<div class="muted small">Voľný deň</div>'}</section>`;
   }).join('')}</div>`;
@@ -340,16 +341,16 @@ function parseCSV(text) {
   });
   return out;
 }
-function importLessons(arr, mode) {
-  if (mode === 'replace') S.lessons = [];
+function importLessons(arr, mode, sem = '') {
+  if (mode === 'replace') S.lessons = sem ? S.lessons.filter(l => { const sb = subj(l.subjectId); return sb && sb.sem && sb.sem !== sem; }) : [];
   let added = 0;
   arr.forEach(l => {
     let s = S.subjects.find(x => norm(x.name) === norm(l.title));
-    if (!s) { s = { id: uid(), name: l.title, credits: 0, color: PALETTE[S.subjects.length % PALETTE.length], grade: '', teacher: '' }; S.subjects.push(s); }
-    const dup = S.lessons.some(x => x.day === l.day && x.start === l.start && x.end === l.end && x.subjectId === s.id);
+    if (!s) { s = { id: uid(), name: l.title, credits: 0, color: PALETTE[S.subjects.length % PALETTE.length], grade: '', teacher: '', sem }; S.subjects.push(s); }
+    if (sem && !s.sem) s.sem = sem; const dup = S.lessons.some(x => x.day === l.day && x.start === l.start && x.end === l.end && x.subjectId === s.id);
     if (!dup) { S.lessons.push({ id: uid(), day: l.day, start: l.start, end: l.end, subjectId: s.id, kind: l.kind, room: l.room, teacher: l.teacher }); added++; }
   });
-  save(); render(); toast(`Importovaných hodín: ${added}`);
+  if (sem) ui.ttSem = sem; save(); render(); toast(`Importovaných hodín: ${added}`);
 }
 async function readTextSmart(file) {
   const buf = await file.arrayBuffer(); let t = new TextDecoder('utf-8').decode(buf);
@@ -626,24 +627,11 @@ document.addEventListener('paste', e => {
 window.addEventListener('beforeunload', () => { if (nTimer) flushNote(); });
 
 /* ====================== PREDMETY ====================== */
-function vSubjects() {
-  const graded = S.subjects.filter(s => s.grade && s.credits > 0), cr = graded.reduce((a, s) => a + +s.credits, 0);
-  const avg = cr ? graded.reduce((a, s) => a + GRADES[s.grade] * s.credits, 0) / cr : null;
-  const earned = S.subjects.filter(s => s.grade && s.grade !== 'FX').reduce((a, s) => a + +s.credits, 0);
-  return `<header class="page-h"><div><p class="eyebrow">Štúdium</p><h1>Predmety a známky</h1></div><button class="btn primary" data-act="subj-add">＋ Nový predmet</button></header>
-  <section class="stats"><div class="stat"><small>Vážený priemer</small><b>${avg ? avg.toFixed(2).replace('.', ',') : '—'}</b><span>podľa kreditov (A = 1,0 … FX = 4,0)</span></div>
-  <div class="stat"><small>Získané kredity</small><b>${earned}</b><span>z ${S.subjects.reduce((a, s) => a + +s.credits, 0)} zapísaných</span></div>
-  <div class="stat"><small>Predmetov</small><b>${S.subjects.length}</b><span>${S.subjects.filter(s => s.grade).length} ohodnotených</span></div></section>
-  <div class="sgrid">${S.subjects.map(s => `<div class="card scard" style="--c:${s.color}"><div class="ch"><h2>${esc(s.name)}</h2><span class="grade">${s.grade || '–'}</span></div>
-  <div class="meta"><span>🎓 ${s.credits || 0} kr.</span>${s.teacher ? `<span>👤 ${esc(s.teacher)}</span>` : ''}</div>
-  <div class="meta"><span>📄 ${docs.filter(d => d.subjectId === s.id).length} dok.</span><span>✅ ${S.tasks.filter(t => t.subjectId === s.id && !t.done).length} úloh</span><span>🗂️ ${S.cards.filter(c => c.subjectId === s.id).length} kartičiek</span></div>
-  <div class="row"><button class="btn sm" data-act="subj-edit" data-id="${s.id}">Upraviť</button><a class="btn sm ghost" href="#dokumenty" data-act="subj-docs" data-id="${s.id}" style="text-decoration:none;color:inherit">Dokumenty →</a></div></div>`).join('') || '<div class="card empty">Pridaj svoj prvý predmet.</div>'}</div>`;
-}
 function subjForm(s) {
   openForm(s ? 'Upraviť predmet' : 'Nový predmet', [
     { name: 'name', label: 'Názov predmetu', req: 1 }, { name: 'credits', label: 'Kredity', type: 'number', min: 0, max: 30, half: 1 },
     { name: 'grade', label: 'Známka', type: 'select', options: [['', '— zatiaľ nič —'], ...Object.keys(GRADES)], half: 1 },
-    { name: 'teacher', label: 'Vyučujúci', half: 1 }, { name: 'color', label: 'Farba', type: 'color', half: 1 }], s || { color: PALETTE[S.subjects.length % PALETTE.length], credits: 5 },
+    { name: 'sem', label: 'Semester', type: 'select', options: [['', '— nezaradený —'], ['ZS', 'Zimný semester'], ['LS', 'Letný semester']] }, { name: 'teacher', label: 'Vyučujúci', half: 1 }, { name: 'color', label: 'Farba', type: 'color', half: 1 }], s || { color: PALETTE[S.subjects.length % PALETTE.length], credits: 5, sem: ['ZS', 'LS'].includes(ui.subSem) ? ui.subSem : '' },
     v => { v.credits = +v.credits || 0; if (s) Object.assign(s, v); else S.subjects.push({ id: uid(), ...v }); save(); render(); },
     s && (() => { const id = s.id; S.subjects = S.subjects.filter(x => x !== s); S.lessons = S.lessons.filter(l => l.subjectId !== id);[S.tasks, S.events, S.cards, S.notes, docs].forEach(a => a.forEach(x => { if (x.subjectId === id) { x.subjectId = ''; if (a === docs) DB.put(x); } })); save(); render(); }));
 }
@@ -684,7 +672,8 @@ function calcDeadline(f) {
 function vSettings() {
   return `<header class="page-h"><div><p class="eyebrow">Správa</p><h1>Nastavenia a záloha</h1></div></header>
   <div class="grid2"><section class="card"><h2>👤 Profil a vzhľad</h2><div class="fgrid" style="margin-top:12px"><label class="fld"><span>Ako ťa oslovovať?</span><input value="${esc(S.settings.name)}" placeholder="Tvoje meno" data-input="set-name"></label>
-  <label class="fld"><span>Vzhľad</span><select data-change="set-theme">${[['auto', 'Podľa systému'], ['light', 'Svetlý'], ['dark', 'Tmavý']].map(([v, l]) => `<option value="${v}" ${S.settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div></section>
+  <label class="fld"><span>Vzhľad</span><select data-change="set-theme">${[['auto', 'Podľa systému'], ['light', 'Svetlý'], ['dark', 'Tmavý']].map(([v, l]) => `<option value="${v}" ${S.settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+  <label class="fld"><span>Aktuálny semester (prehľad a rozvrh)</span><select data-change="set-sem">${[['', 'Automaticky podľa dátumu'], ['ZS', 'Zimný semester'], ['LS', 'Letný semester']].map(([v, l]) => `<option value="${v}" ${(S.settings.sem || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div></section>
   <section class="card"><h2>💾 Záloha dát</h2><p class="muted small">Všetko (aj dokumenty) je uložené iba v tomto prehliadači. Ak vymažeš údaje prehliadača alebo presunieš súbor <code>index.html</code> inam, dáta sa nemusia zobraziť. Rob si preto zálohy – napr. raz za týždeň.</p>
   <div class="row wrap"><button class="btn primary" data-act="backup">⬇ Stiahnuť zálohu</button><button class="btn" data-act="restore">⬆ Obnoviť zo zálohy</button><input type="file" id="restfile" hidden accept=".json" data-change="restore-file"></div>
   <p class="muted small" id="storinfo"></p></section>
@@ -695,7 +684,7 @@ function vSettings() {
   : 'showDirectoryPicker' in window ? `<p class="muted small">Vyber priečinok na disku (najlepšie nový, napr. <code>Iustitia-zaloha</code> – nie priamo Dokumenty/Plocha). Do neho sa každých 10 minút uloží <code>iustitia-auto-zaloha.json</code> (úlohy, kalendár, rozvrh, poznámky…), raz denne aj súbor s dátumom a všetky dokumenty ako bežné súbory v podpriečinku <code>dokumenty</code>. Po otvorení stránky treba raz kliknúť a povoliť prístup.</p>
   <p id="abinfo" class="small"><b>${AB.handle ? '✅ Priečinok: ' + esc(AB.handle.name) : '❌ Auto-záloha je vypnutá'}</b>${AB.last ? ' · posledná záloha ' + new Date(AB.last).toLocaleTimeString('sk-SK') : ''}</p>
   <div class="row wrap"><button class="btn primary" data-act="ab-pick">📂 Vybrať priečinok</button>${AB.handle ? '<button class="btn" data-act="ab-now">Zálohovať teraz</button><button class="btn danger" data-act="ab-off">Vypnúť</button>' : ''}</div>` : '<p class="muted small">Tento prehliadač (napr. Brave) nepodporuje zápis do priečinka. Zatvor túto kartu, dvojklikom spusti <code>Spustit.bat</code> v priečinku aplikácie a stránka sa otvorí na adrese localhost:8765 – tam auto-záloha funguje.</p>'}</section>
-  ${syncSettingsHtml()}${aiSettingsHtml()}${updateSettingsHtml()}<section class="card"><h2>🧪 Ukážkové dáta</h2><p class="muted small">Chceš vidieť, ako to vyzerá naplnené? Pridá niekoľko úloh, udalostí, hodín a kartičiek.</p><button class="btn" data-act="demo">Pridať ukážkové dáta</button></section>
+  ${syncSettingsHtml()}${aiSettingsHtml()}${updateSettingsHtml()}${diagSettingsHtml()}<section class="card"><h2>🧪 Ukážkové dáta</h2><p class="muted small">Chceš vidieť, ako to vyzerá naplnené? Pridá niekoľko úloh, udalostí, hodín a kartičiek.</p><button class="btn" data-act="demo">Pridať ukážkové dáta</button></section>
   <section class="card"><h2>🗑 Nebezpečná zóna</h2><p class="muted small">Zmaže všetky úlohy, udalosti, rozvrh, poznámky, kartičky aj dokumenty.</p><button class="btn danger" data-act="wipe">Vymazať všetko</button></section></div>`;
 }
 async function exportAll() {
@@ -790,7 +779,7 @@ let route = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : 'prehlad'
 function buildSide() {
   $('#side').innerHTML = `<div class="brand"><span class="logo">⚖️</span><div><b>Iustitia</b><small>študijný denník</small></div></div>
   <nav>${Object.entries(VIEWS).map(([k, v]) => `<a href="#${k}" class="${k === route ? 'on' : ''}"><span>${v[1]}</span>${v[0]}</a>`).join('')}</nav>
-  <div class="foot"><div class="pill" id="sbT"></div><button class="btn" data-act="theme">🌓 Vzhľad</button></div>`;
+  <div class="foot"><div class="pill" id="sbT"></div><button class="btn" data-act="refresh-ui" title="Prekresliť zobrazenie bez obnovenia celej stránky">↻ Obnoviť zobrazenie</button><button class="btn" data-act="theme">🌓 Vzhľad</button></div>`;
   updTimer();
 }
 function render() {
@@ -874,7 +863,11 @@ const A = {
   wipe: async () => { if (!confirm('Naozaj vymazať VŠETKO? Odporúčame najprv stiahnuť zálohu.')) return; if (!confirm('Posledné upozornenie – dáta sa nedajú obnoviť.')) return; localStorage.removeItem(KEY); S = load(); await DB.clear(); docs = []; applyTheme(); render(); toast('Všetko vymazané'); }
 };
 Object.assign(A, NOTE_ACTIONS);
-document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el || !A[el.dataset.act]) return; A[el.dataset.act](el, e); });
+document.addEventListener('click', e => {
+  const el = e.target.closest?.('[data-act]'); if (!el || !A[el.dataset.act]) return;
+  const bad = err => { logErr('akcia ' + el.dataset.act, err); toast('⚠️ Nastala chyba: ' + (err?.message || err)); };
+  try { const r = A[el.dataset.act](el, e); if (r && r.catch) r.catch(bad); } catch (err) { bad(err); }
+});
 
 const FORMS = {
   'task-add': f => {
@@ -901,7 +894,7 @@ const CH = {
     const f = el.files[0]; el.value = ''; if (!f) return;
     const txt = await readTextSmart(f), arr = /\.ics$/i.test(f.name) || txt.includes('BEGIN:VCALENDAR') ? parseICS(txt) : parseCSV(txt);
     if (!arr.length) return toast('V súbore som nenašiel žiadne hodiny. Skontroluj formát.');
-    openForm('Import rozvrhu', [{ name: 'mode', label: `Nájdených hodín: ${arr.length}. Čo s nimi?`, type: 'select', options: [['add', 'Pridať k existujúcemu rozvrhu'], ['replace', 'Nahradiť celý rozvrh']] }], { mode: S.lessons.length ? 'replace' : 'add' }, v => importLessons(arr, v.mode), null, 'Importovať');
+    openForm('Import rozvrhu', [{ name: 'mode', label: `Nájdených hodín: ${arr.length}. Čo s nimi?`, type: 'select', options: [['add', 'Pridať k existujúcemu rozvrhu'], ['replace', 'Nahradiť rozvrh vybraného semestra']] }, { name: 'sem', label: 'Do ktorého semestra patrí tento rozvrh?', type: 'select', options: [['ZS', 'Zimný semester'], ['LS', 'Letný semester'], ['', 'Nezaradiť (zobrazí sa v oboch)']] }], { mode: S.lessons.length ? 'replace' : 'add', sem: curSem() }, v => importLessons(arr, v.mode, v.sem), null, 'Importovať');
   },
   'note-img': async el => { const f = el.files[0]; el.value = ''; if (f) fmt('insertImage', await resizeImg(f)); },
   'note-cmd': el => { if (el.value) fmt(el.dataset.nc, el.value); },
@@ -1254,7 +1247,7 @@ const SBserver = {
 
 /* ---------- adaptér 2: Google Drive (skrytý priečinok aplikácie) ---------- */
 const DSCOPE = 'https://www.googleapis.com/auth/drive.appdata';
-const DRIVE = { token: '', exp: 0, client: null, clientId: '', cb: null, files: [], needAuth: false, authing: false };
+const DRIVE = { token: '', exp: 0, client: null, clientId: '', cb: null, files: [], needAuth: false, authing: false, failed: false, lastTry: 0 };
 const DAPI = () => window.__DRIVE_API || 'https://www.googleapis.com/drive/v3';
 const DUP = () => window.__DRIVE_UPLOAD || 'https://www.googleapis.com/upload/drive/v3';
 const driveClientId = () => window.IUSTITIA_CONFIG?.googleClientId || localStorage.getItem('iustitia.gclient') || '';
@@ -1282,7 +1275,6 @@ function driveAuth(interactive) {
 async function driveToken() {
   if (window.__DRIVE_TOKEN) return window.__DRIVE_TOKEN;
   if (DRIVE.token && Date.now() < DRIVE.exp - 60000) return DRIVE.token;
-  if (navigator.userActivation?.isActive) return driveAuth(false);       // tiché obnovenie, kým trvá klik
   throw new Error('AUTH');
 }
 async function dfetch(url, opts = {}) {
@@ -1389,14 +1381,14 @@ async function syncDocs() {
   }
   SYNC.prog = ''; return changed;
 }
-function showPill() { const p = $('#syncpill'); if (p) p.classList.toggle('show', DRIVE.needAuth); }
+function showPill() { const p = $('#syncpill'); if (p) p.classList.toggle('show', DRIVE.needAuth && (DRIVE.failed || localStorage.getItem('iustitia.autorenew') === 'off')); }
 async function syncNow() {
   if (!SYNC.on) return;
   if (!docsLoaded) { setTimeout(syncNow, 400); return; }
   if (SYNC.mode === 'drive' && DRIVE.needAuth && !window.__DRIVE_TOKEN) return;
-  if (SYNC.busy) { SYNC.again = true; return; }
-  SYNC.busy = true; let changed = false;
-  try { await SB().begin(); changed = await syncState(); changed = (await syncDocs()) || changed; SYNC.last = Date.now(); SYNC.err = ''; DRIVE.needAuth = false; }
+  if (SYNC.busy) { if (Date.now() - (SYNC.busyAt || 0) > 180000) SYNC.busy = false; else { SYNC.again = true; return; } }   // zaseknutá synchronizácia sa po 3 min uvoľní
+  SYNC.busy = true; SYNC.busyAt = Date.now(); let changed = false;
+  try { await SB().begin(); changed = await syncState(); changed = (await syncDocs()) || changed; SYNC.last = Date.now(); SYNC.err = ''; DRIVE.needAuth = false; DRIVE.failed = false; }
   catch (e) {
     if (e.message === 'AUTH') { DRIVE.needAuth = true; SYNC.err = 'Treba sa prihlásiť do Google – klikni na „☁ Obnoviť synchronizáciu“.'; }
     else SYNC.err = e.message || 'chyba spojenia';
@@ -1449,6 +1441,7 @@ async function syncInfo() {
     if (!window.IUSTITIA_CONFIG?.googleClientId) h += `<div class="row wrap" style="margin:8px 0"><input id="gclient" placeholder="Google Client ID (…apps.googleusercontent.com)" value="${esc(localStorage.getItem('iustitia.gclient') || '')}" style="flex:1;min-width:220px"><button class="btn" data-act="drive-client-save">Uložiť</button></div>`;
     h += `<div class="row wrap"><button class="btn primary" data-act="drive-connect" ${id ? '' : 'disabled'}>${localStorage.getItem('iustitia.gconn') ? '🔑 Obnoviť prihlásenie do Google' : '🔑 Pripojiť Google Drive'}</button>${localStorage.getItem('iustitia.gconn') ? '<button class="btn danger" data-act="drive-disconnect">Odpojiť</button>' : ''}</div>`;
     h += `<p class="muted" style="margin-top:10px">${id ? '' : 'Najprv vlož Google Client ID (postup je v súbore <b>NAVOD-telefon-zadarmo.md</b>). '}Prvá synchronizácia nahrá všetky dokumenty na Drive – rob ju radšej na rýchlej domácej Wi-Fi. Veľké dokumenty (nad 25 MB) sa na telefón stiahnu až pri otvorení. Prihlásenie do Google platí približne hodinu – potom sa v rohu objaví tlačidlo „☁ Obnoviť synchronizáciu“.</p>`;
+    h += `<label class="row" style="margin-top:6px;gap:8px;align-items:flex-start"><input type="checkbox" style="width:auto;margin-top:4px" data-change="autorenew" ${localStorage.getItem('iustitia.autorenew') !== 'off' ? 'checked' : ''}><span>Automaticky obnovovať prihlásenie pri klepnutí (ak to Google nevie urobiť potichu, na okamih sa otvorí okno – vtedy sa táto voľba sama vypne).</span></label>`;
   } else if (mode === 'server') {
     try {
       const j = await (await fetch('/api/sync/info')).json();
@@ -1474,31 +1467,40 @@ Object.assign(A, {
   'sync-pin-off': async () => { if (!confirm('Vypnúť prístup z telefónu? Telefón sa odhlási a stránka sa tam prestane otvárať.')) return; await fetch('/api/sync/pin', { method: 'DELETE' }); toast('Prístup z telefónu vypnutý'); syncInfo(); },
   'drive-client-save': () => { const v = $('#gclient').value.trim(); try { localStorage.setItem('iustitia.gclient', v); } catch (e) { } toast('Client ID uložené'); render(); },
   'drive-connect': async () => {
-    try { await driveAuth(true); DRIVE.needAuth = false; showPill(); toast('✅ Google Drive pripojený'); if (SYNC.mode !== 'drive') setSyncMode('drive'); else { SYNC.on = true; initSync(); } render(); }
+    try { await driveAuth(true); DRIVE.needAuth = false; DRIVE.failed = false; showPill(); toast('✅ Google Drive pripojený'); if (SYNC.mode !== 'drive') setSyncMode('drive'); else { SYNC.on = true; initSync(); } render(); }
     catch (e) { toast('⚠️ ' + (e.message === 'AUTH' ? 'Prihlásenie sa nepodarilo alebo bolo zrušené' : e.message)); }
   },
   'drive-disconnect': () => {
     try { if (DRIVE.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(DRIVE.token, () => { }); } catch (e) { }
     DRIVE.token = ''; DRIVE.needAuth = false; ['iustitia.gtok', 'iustitia.gconn'].forEach(k => localStorage.removeItem(k)); SYNC.on = false; showPill(); toast('Google Drive odpojený'); render();
   },
-  'pill-auth': async () => { try { await driveAuth(true); DRIVE.needAuth = false; showPill(); syncNow(); } catch (e) { toast('⚠️ Prihlásenie sa nepodarilo'); } }
+  'pill-auth': async () => { try { await driveAuth(true); DRIVE.needAuth = false; DRIVE.failed = false; showPill(); syncNow(); } catch (e) { toast('⚠️ Prihlásenie sa nepodarilo'); } }
 });
 /* dokumenty uložené len na serveri/Drive (telefón) – stiahnu sa až pri otvorení */
 for (const k of ['doc-open', 'doc-dl', 'doc-editc']) { const orig = A[k]; A[k] = async (el, e) => { const d = docs.find(x => x.id === el.dataset.id); if (d && !(await ensureBlob(d))) return; renderDocList(); return orig(el, e); }; }
 /* plávajúce tlačidlo na obnovu prihlásenia */
 const syncPill = Object.assign(document.createElement('button'), { id: 'syncpill', textContent: '☁ Obnoviť synchronizáciu' });
 syncPill.dataset.act = 'pill-auth'; document.body.append(syncPill);
-/* tiché obnovenie prihlásenia pri akomkoľvek kliknutí (prehliadač povolí okno len počas kliku) */
-document.addEventListener('click', e => {
-  if (!DRIVE.needAuth || DRIVE.authing || e.target.closest('#syncpill,[data-act=drive-connect]') || window.__DRIVE_TOKEN) return;
-  DRIVE.authing = true; driveAuth(false).then(() => { DRIVE.needAuth = false; showPill(); syncNow(); }).catch(() => { }).finally(() => { DRIVE.authing = false; });
-}, true);
+/* automatické obnovenie prihlásenia: pri bežnom klepnutí/stlačení klávesu, ešte skôr než platnosť vyprší (prehliadač povolí okno prihlásenia len pri takejto akcii) */
+function tryRenew() {
+  if (SYNC.mode !== 'drive' || !SYNC.on || window.__DRIVE_TOKEN || DRIVE.authing) return;
+  if (localStorage.getItem('iustitia.autorenew') === 'off') return;                     // vypnuté (používateľom alebo po zlyhaní)
+  if (DRIVE.token && DRIVE.exp - Date.now() > 5 * 60 * 1000) return;                   // platí ešte dosť dlho
+  if (!DRIVE.token && !DRIVE.needAuth && !localStorage.getItem('iustitia.gconn')) return;
+  if (Date.now() - DRIVE.lastTry < 60000) return;                                       // nespamovať okná
+  DRIVE.lastTry = Date.now(); DRIVE.authing = true; const t0 = Date.now();
+  const giveUp = why => { try { localStorage.setItem('iustitia.autorenew', 'off'); } catch (e) { } toast('ℹ️ ' + why + ' Automatické obnovenie som vypol – použi tlačidlo „☁ Obnoviť synchronizáciu“.'); };
+  driveAuth(false)
+    .then(() => { if (Date.now() - t0 > 6000) giveUp('Google si vyžiadal prihlásenie v okne.'); DRIVE.needAuth = false; DRIVE.failed = false; showPill(); syncNow(); })
+    .catch(() => { giveUp('Google nevie obnoviť prihlásenie potichu.'); if (!DRIVE.token || Date.now() >= DRIVE.exp) DRIVE.failed = true; showPill(); })
+    .finally(() => { DRIVE.authing = false; });
+}document.addEventListener('click', e => { if (!e.target.closest('#syncpill,[data-act=drive-connect]')) tryRenew(); }, true);
 /* offline režim (len cez HTTPS alebo localhost) */
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => { });
 Promise.resolve(AB.ready).then(() => initSync());
 
 /* ====================== verzia a aktualizácia aplikácie ====================== */
-const APP_VERSION = '2026-12-03 · prehliadač dokumentov';
+const APP_VERSION = '2026-12-07 · bez vyskakovacích okien prihlásenia';
 function updateSettingsHtml() {
   return `<section class="card"><h2>🔄 Aktualizácia aplikácie</h2><p class="muted small">Verzia v tomto zariadení: <b>${APP_VERSION}</b>. Ak si na web nahral novú verziu a telefón ukazuje starú, klikni na tlačidlo – vymaže sa len uložená kópia stránky, tvoje dáta ostanú.</p><button class="btn primary" data-act="app-update">Aktualizovať aplikáciu</button></section>`;
 }
@@ -1644,3 +1646,90 @@ async function openViewer(d, list) {
   }
 }
 previewDoc = d => { openViewer(d); };
+
+/* ====================== SEMESTRE (zimný / letný) ====================== */
+const SEMS = { ZS: ['Zimný semester', '❄️'], LS: ['Letný semester', '☀️'] };
+const autoSem = (d = new Date()) => { const m = d.getMonth() + 1; return (m >= 9 || m === 1) ? 'ZS' : 'LS'; };   // sept.–jan. zimný, feb.–aug. letný
+const curSem = d => S.settings.sem || autoSem(d || new Date());
+const subjSem = id => subj(id)?.sem || '';
+const semOk = (subjectId, sem) => { const s = subjSem(subjectId); return !s || s === sem; };      // predmet bez semestra sa zobrazuje v oboch
+const lessonsFor = sem => S.lessons.filter(l => semOk(l.subjectId, sem));
+function semStats(list) {
+  const g = list.filter(s => s.grade && s.credits > 0), cr = g.reduce((a, s) => a + +s.credits, 0);
+  return { avg: cr ? g.reduce((a, s) => a + GRADES[s.grade] * s.credits, 0) / cr : null, earned: list.filter(s => s.grade && s.grade !== 'FX').reduce((a, s) => a + +s.credits, 0), total: list.reduce((a, s) => a + +s.credits, 0), graded: list.filter(s => s.grade).length };
+}
+const fmtAvg = a => a == null ? '—' : a.toFixed(2).replace('.', ',');
+function subjCard(s) {
+  return `<div class="card scard" style="--c:${s.color}"><div class="ch"><h2>${esc(s.name)}</h2><span class="grade">${s.grade || '–'}</span></div>
+  <div class="meta"><span>🎓 ${s.credits || 0} kr.</span>${s.sem ? `<span>${SEMS[s.sem][1]} ${s.sem === 'ZS' ? 'zimný' : 'letný'}</span>` : ''}${s.teacher ? `<span>👤 ${esc(s.teacher)}</span>` : ''}</div>
+  <div class="meta"><span>📄 ${docs.filter(d => d.subjectId === s.id).length} dok.</span><span>✅ ${S.tasks.filter(t => t.subjectId === s.id && !t.done).length} úloh</span><span>🗂️ ${S.cards.filter(c => c.subjectId === s.id).length} kartičiek</span></div>
+  <div class="row"><button class="btn sm" data-act="subj-edit" data-id="${s.id}">Upraviť</button><a class="btn sm ghost" href="#dokumenty" data-act="subj-docs" data-id="${s.id}" style="text-decoration:none;color:inherit">Dokumenty →</a></div></div>`;
+}
+function vSubjects() {
+  const f = ui.subSem || '', by = k => S.subjects.filter(s => (s.sem || '') === k).sort((a, b) => a.name.localeCompare(b.name, 'sk'));
+  const groups = [['ZS', by('ZS')], ['LS', by('LS')], ['', by('')]];
+  const scope = f === 'none' ? by('') : f ? by(f) : S.subjects, st = semStats(scope), zs = semStats(by('ZS')), ls = semStats(by('LS'));
+  const tabs = [['', 'Všetky', S.subjects.length], ['ZS', '❄️ Zimný', by('ZS').length], ['LS', '☀️ Letný', by('LS').length], ...(by('').length ? [['none', 'Nezaradené', by('').length]] : [])];
+  const head = (k, list) => { const x = semStats(list); return `<h2 class="semh">${k ? SEMS[k][1] + ' ' + SEMS[k][0] : '📌 Nezaradené do semestra'}<span class="muted">${list.length} ${pl(list.length, ['predmet', 'predmety', 'predmetov'])} · priemer ${fmtAvg(x.avg)} · ${x.earned}/${x.total} kr.</span></h2>`; };
+  const show = groups.filter(([k, l]) => l.length && (!f || (f === 'none' ? k === '' : k === f)));
+  return `<header class="page-h"><div><p class="eyebrow">Štúdium</p><h1>Predmety a známky</h1></div><button class="btn primary" data-act="subj-add">＋ Nový predmet</button></header>
+  <div class="tabs">${tabs.map(([k, l, n]) => `<button class="tab ${f === k ? 'on' : ''}" data-act="sub-sem" data-k="${k}">${l}<b>${n}</b></button>`).join('')}</div>
+  <section class="stats"><div class="stat"><small>Vážený priemer${f ? ' – ' + (f === 'none' ? 'nezaradené' : SEMS[f][0].toLowerCase()) : ''}</small><b>${fmtAvg(st.avg)}</b><span>${f ? 'podľa kreditov (A = 1,0 … FX = 4,0)' : `zimný ${fmtAvg(zs.avg)} · letný ${fmtAvg(ls.avg)}`}</span></div>
+  <div class="stat"><small>Získané kredity</small><b>${st.earned}</b><span>z ${st.total} zapísaných</span></div>
+  <div class="stat"><small>Predmetov</small><b>${scope.length}</b><span>${st.graded} ohodnotených</span></div></section>
+  ${show.map(([k, l]) => `${head(k, l)}<div class="sgrid">${l.map(subjCard).join('')}</div>`).join('') || '<div class="card empty">V tejto skupine zatiaľ nie sú žiadne predmety.</div>'}
+  ${by('').length && !f ? '<p class="muted small" style="margin-top:14px">Predmety bez semestra sa v rozvrhu zobrazujú v oboch semestroch. Priraď im semester cez „Upraviť“.</p>' : ''}`;
+}
+CH['set-sem'] = el => { S.settings.sem = el.value; save(); render(); };
+Object.assign(A, {
+  'sub-sem': el => { ui.subSem = el.dataset.k; render(); },
+  'tt-sem': el => { ui.ttSem = el.dataset.k; render(); },
+  'tt-clear': () => {
+    const sem = ui.ttSem || curSem();
+    if (!confirm(`Vymazať rozvrh (${SEMS[sem][0].toLowerCase()})?`)) return;
+    const del = new Set(lessonsFor(sem).map(l => l.id)); S.lessons = S.lessons.filter(l => !del.has(l.id)); save(); render();
+  }
+});
+
+/* ====================== OCHRANA PRED ZASEKNUTÍM UI + DIAGNOSTIKA ====================== */
+const ERRS = (() => { try { return JSON.parse(localStorage.getItem('iustitia.errs')) || []; } catch (e) { return []; } })();
+function logErr(kind, e) {
+  const msg = String(e?.message || e || 'neznáma chyba'); if (msg === 'AUTH' || /ResizeObserver loop/.test(msg)) return;
+  ERRS.unshift({ t: new Date().toLocaleString('sk-SK'), kind, msg, where: String(e?.stack || '').split('\n').slice(1, 3).map(s => s.trim()).join(' ← ') });
+  ERRS.length = Math.min(ERRS.length, 30); try { localStorage.setItem('iustitia.errs', JSON.stringify(ERRS)); } catch (x) { }
+}
+/* uvoľní všetko, čo by mohlo blokovať klikanie (neviditeľné okná, zaseknuté pomocné stavy) */
+function heal() {
+  try {
+    document.querySelectorAll('.burst').forEach(b => b.remove());
+    document.querySelectorAll('dialog[open]').forEach(d => { const r = d.getBoundingClientRect(); if (!d.isConnected || r.width < 2 || r.height < 2) { try { d.close(); } catch (e) { } d.remove(); } });
+    if (!$('#main')?.children.length) render();
+    if (DRIVE.authing && Date.now() - DRIVE.lastTry > 60000) DRIVE.authing = false;
+    if (SYNC.busy && Date.now() - (SYNC.busyAt || 0) > 180000) SYNC.busy = false;
+  } catch (e) { logErr('uzdravenie', e); }
+}
+window.addEventListener('error', e => { if (e.message && e.message !== 'Script error.') { logErr('chyba', e.error || e.message); heal(); } });
+window.addEventListener('unhandledrejection', e => logErr('prísľub', e.reason));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') heal(); });
+window.addEventListener('focus', heal); window.addEventListener('pageshow', heal);
+/* vykresľovanie nikdy nesmie nechať stránku „mŕtvu“ */
+const renderUnsafe = render;
+render = function () {
+  try { renderUnsafe(); }
+  catch (e) {
+    logErr('stránka ' + route, e);
+    try {
+      $('#main').innerHTML = `<div class="card empty" style="margin-top:30px"><b>⚠️</b>Túto stránku sa nepodarilo zobraziť.<br><span class="small">${esc(e.message)}</span><br><br><button class="btn primary" data-act="refresh-ui">Skúsiť znova</button> <a class="btn" href="#prehlad" style="text-decoration:none">Späť na prehľad</a></div>`; buildSide();
+    } catch (e2) { }
+  }
+};
+function diagSettingsHtml() {
+  return `<section class="card"><h2>🩺 Diagnostika</h2><p class="muted small">Ak sa aplikácia zasekne, klikni na <b>↻ Obnoviť zobrazenie</b> (vľavo dole) – nemusíš obnovovať celú stránku. Zachytené chyby sa ukladajú sem, aby sa dalo zistiť, čo sa stalo.</p>
+  <div class="row wrap" style="margin-bottom:10px"><button class="btn primary" data-act="refresh-ui">↻ Obnoviť zobrazenie</button><button class="btn" data-act="errs-clear">Vymazať záznam</button></div>
+  ${ERRS.length ? `<div class="small" style="max-height:220px;overflow:auto;font-family:ui-monospace,Consolas,monospace;line-height:1.5">${ERRS.map(x => `<div style="margin-bottom:8px"><b>${esc(x.t)}</b> · ${esc(x.kind)}<br>${esc(x.msg)}<br><span class="muted">${esc(x.where)}</span></div>`).join('')}</div>` : '<p class="small">✅ Žiadne zachytené chyby.</p>'}</section>`;
+}
+Object.assign(A, {
+  'refresh-ui': () => { heal(); render(); SYNC.again = false; try { syncNow(); } catch (e) { } toast('↻ Zobrazenie obnovené'); },
+  'errs-clear': () => { ERRS.length = 0; try { localStorage.removeItem('iustitia.errs'); } catch (e) { } render(); }
+});
+CH['autorenew'] = el => { try { localStorage.setItem('iustitia.autorenew', el.checked ? 'on' : 'off'); } catch (e) { } DRIVE.lastTry = 0; showPill(); toast(el.checked ? 'Automatické obnovenie zapnuté' : 'Automatické obnovenie vypnuté'); };
