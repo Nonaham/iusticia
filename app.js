@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 /* ===================== Iustitia – študijný denník ===================== */
 const KEY = 'iustitia.v1';
 const DAYS = ['Pondelok', 'Utorok', 'Streda', 'Štvrtok', 'Piatok', 'Sobota', 'Nedeľa'];
@@ -71,7 +71,25 @@ function load() {
   return s;
 }
 let S = load();
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('⚠️ Nepodarilo sa uložiť dáta (plné úložisko?)'); } try { syncTouch(); } catch (e) { } }
+/* značky zmien: každá položka si pamätá čas poslednej úpravy (_m) a zmazané položky sa zapíšu do S.del – vďaka tomu sa synchronizácia vie správne zlúčiť po položkách */
+const SCOLL = ['subjects', 'tasks', 'events', 'lessons', 'habits', 'cards', 'notes', 'sessions', 'folders'];
+const SNAP = {};
+const jsonNoM = x => JSON.stringify(x, (k, v) => k === '_m' ? undefined : v);
+function snapReset() { SCOLL.forEach(k => { SNAP[k] = new Map((S[k] || []).map(x => [x.id, jsonNoM(x)])); }); }
+function stamp() {
+  try {
+    const now = Date.now(); S.del = S.del || {};
+    SCOLL.forEach(k => {
+      const prev = SNAP[k] || new Map(), cur = new Map();
+      (S[k] || []).forEach(x => { const j = jsonNoM(x); cur.set(x.id, j); if (prev.get(x.id) !== j) x._m = now; });
+      prev.forEach((j, id) => { if (!cur.has(id)) S.del[id] = now; });
+      SNAP[k] = cur;
+    });
+    for (const [id, t] of Object.entries(S.del)) if (now - t > 90 * 864e5) delete S.del[id];
+  } catch (e) { }
+}
+snapReset();
+function save() { stamp(); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('⚠️ Nepodarilo sa uložiť dáta (plné úložisko?)'); } try { syncTouch(); } catch (e) { } }
 const subj = id => S.subjects.find(s => s.id === id);
 const chip = id => { const s = subj(id); return s ? `<span class="chip" style="--c:${s.color}">${esc(s.name)}</span>` : ''; };
 const subjOpts = (blankLabel = '— bez predmetu —') => (blankLabel ? [['', blankLabel]] : []).concat(S.subjects.map(s => [s.id, s.name + (s.sem ? ' · ' + s.sem : '')]));
@@ -96,8 +114,8 @@ const DB = {
   st(mode) { return this.db.transaction('docs', mode).objectStore('docs'); },
   req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
   all() { return this.req(this.st('readonly').getAll()); },
-  put(d, keep) { if (!keep) { d.mod = Date.now(); try { syncSoon(); } catch (e) { } } return this.req(this.st('readwrite').put(d)); },
-  del(id) { return this.req(this.st('readwrite').delete(id)); },
+  put(d, keep) { if (!keep) { d.mod = Date.now(); try { SYNC.docsDirty = true; syncSoon(); } catch (e) { } } return this.req(this.st('readwrite').put(d)); },
+  del(id) { try { SYNC.docsDirty = true; } catch (e) { } return this.req(this.st('readwrite').delete(id)); },
   clear() { return this.req(this.st('readwrite').clear()); }
 };
 
@@ -175,13 +193,16 @@ function vDash() {
   const greet = h < 10 ? 'Dobré ráno' : h < 18 ? 'Dobrý deň' : 'Dobrý večer';
   const tt = S.tasks.filter(x => x.date === t || (!x.done && x.date && x.date < t)).sort(taskSort);
   const done = tt.filter(x => x.done).length;
-  const exam = S.events.filter(e => e.kind === 'skuska' && e.date >= t).sort(evSort)[0];
+  const exam = occ(t, addDays(t, 400)).filter(e => e.kind === 'skuska').sort(evSort)[0];
   const mins = S.sessions.filter(s => s.date === t).reduce((a, s) => a + s.min, 0);
   const les = lessonsFor(curSem()).filter(l => l.day === wd(now)).sort((a, b) => tmin(a.start) - tmin(b.start));
-  const up = S.events.filter(e => e.date >= t && e.date <= addDays(t, 30)).sort(evSort).slice(0, 6);
+  const up = occ(t, addDays(t, 30)).sort(evSort).slice(0, 6);
   const mx = MAXIMS[dayOfYear(now) % MAXIMS.length];
   const nameBit = S.settings.name ? `, ${esc(S.settings.name)}` : '';
-  return `<header class="page-h"><div><p class="eyebrow">${fmtLong(now)}</p><h1>${greet}${nameBit} ⚖️</h1></div></header>
+  const left = tt.length - done, sub = [left ? `${left} ${pl(left, ['úloha', 'úlohy', 'úloh'])} na dnes` : (tt.length ? 'Dnešné úlohy máš hotové 🎉' : 'Dnes zatiaľ nič nemáš naplánované'), les.length ? `${les.length} ${pl(les.length, ['hodina', 'hodiny', 'hodín'])} v rozvrhu` : '', exam ? `skúška ${inDays(diffDays(exam.date, t))}` : ''].filter(Boolean).join(' · ');
+  return `<section class="hero"><a href="#nastavenia" class="hero-av" title="Upraviť profil">${avatarHtml('xl')}</a>
+    <div class="hero-t"><p class="eyebrow">${fmtLong(now)}</p><h1>${greet}${S.settings.name ? `, <span>${esc(S.settings.name)}</span>` : ''}</h1><p class="hero-sub">${sub}</p></div>
+    <div class="hero-act"><button class="btn gold" data-act="ev-add" data-date="${t}">＋ Udalosť</button><a class="btn glass" href="#ulohy">＋ Úloha</a><a class="btn glass" href="#sustredenie">▶ Sústredenie</a></div></section>
   <section class="stats">
     <div class="stat"><small>Úlohy dnes</small><b>${done} / ${tt.length}</b><span>${tt.length ? (done === tt.length ? 'Všetko hotové 🎉' : `ešte ${tt.length - done} ${pl(tt.length - done, ['úloha', 'úlohy', 'úloh'])}`) : 'žiadne naplánované'}</span></div>
     <div class="stat"><small>Najbližšia skúška</small><b>${exam ? inDays(diffDays(exam.date, t)) : '—'}</b><span>${exam ? esc(exam.title) + ' · ' + fmtShort(exam.date) : 'pridaj ju v kalendári'}</span></div>
@@ -203,7 +224,7 @@ function vDash() {
 
 /* ====================== KALENDÁR ====================== */
 const evSort = (a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '');
-const eventsOn = k => S.events.filter(e => e.date === k).sort(evSort);
+const eventsOn = k => occ(k, k).sort(evSort);   // vrátane opakujúcich sa udalostí
 function evRow(e, showDate) {
   const k = KINDS[e.kind] || KINDS.osobne, t = today();
   return `<div class="evrow" style="--c:${k[1]}"><div class="bar"></div><div class="grow"><b>${esc(e.title)}</b>
@@ -243,39 +264,66 @@ function evForm(e, date) {
 
 /* ====================== ROZVRH ====================== */
 function lessonColor(l) { return subj(l.subjectId)?.color || '#888'; }
+const LICON = { 'Prednáška': '🎓', 'Seminár': '💬', 'Cvičenie': '✍️', 'Konzultácia': '🤝', 'Iné': '📌' };
+/* „práve teraz“ / „ďalšia hodina“ – prvý nasledujúci blok v rozvrhu */
+function ttNext(LS) {
+  const now = new Date(), nm = now.getHours() * 60 + now.getMinutes(), td = wd(now);
+  for (let k = 0; k < 7; k++) {
+    const d = (td + k) % 7, ls = LS.filter(l => l.day === d).sort((a, b) => tmin(a.start) - tmin(b.start));
+    for (const l of ls) {
+      if (k === 0 && nm >= tmin(l.end)) continue;
+      if (k === 0 && nm >= tmin(l.start)) return { l, live: true, left: tmin(l.end) - nm };
+      return { l, live: false, k, wait: k === 0 ? tmin(l.start) - nm : null };
+    }
+  }
+  return null;
+}
+function ttBanner(LS) {
+  const n = ttNext(LS); if (!LS.length) return '';
+  const mins = LS.reduce((a, l) => a + tmin(l.end) - tmin(l.start), 0), hrs = (mins / 60).toFixed(mins % 60 ? 1 : 0).replace('.', ',');
+  const dur = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? m % 60 + ' min' : ''}` : `${m} min`;
+  let txt = '';
+  if (n) { const s = subj(n.l.subjectId); txt = n.live
+    ? `<span class="ttb-tag live">PRÁVE TERAZ</span><b>${esc(s?.name || '?')}</b><span class="muted">${esc(n.l.kind)}${n.l.room ? ' · ' + esc(n.l.room) : ''} · ešte ${dur(n.left)}</span>`
+    : `<span class="ttb-tag">ĎALŠIA HODINA</span><b>${esc(s?.name || '?')}</b><span class="muted">${n.k === 0 ? 'o ' + dur(n.wait) : n.k === 1 ? 'zajtra ' + n.l.start : DAYS[n.l.day].toLowerCase() + ' ' + n.l.start}${n.l.room ? ' · ' + esc(n.l.room) : ''}</span>`; }
+  return `<div class="ttbanner" style="--c:${n ? lessonColor(n.l) : 'var(--gold)'}"><div class="ttb-l">${txt}</div><div class="ttb-r"><span><b>${LS.length}</b> ${pl(LS.length, ['hodina', 'hodiny', 'hodín'])}</span><span><b>${hrs}</b> h týždenne</span></div></div>`;
+}
 function vTT() {
-  const sem = ui.ttSem || curSem(), LS = lessonsFor(sem), semTabs = `<div class="tabs">${['ZS', 'LS'].map(k => `<button class="tab ${sem === k ? 'on' : ''}" data-act="tt-sem" data-k="${k}">${SEMS[k][1]} ${SEMS[k][0]}<b>${lessonsFor(k).length}</b></button>`).join('')}</div>`;
+  const sem = ui.ttSem || curSem(), LS = lessonsFor(sem), semTabs = `<div class="seg ttseg">${['ZS', 'LS'].map(k => `<button class="${sem === k ? 'on' : ''}" data-act="tt-sem" data-k="${k}">${SEMS[k][1]} ${SEMS[k][0]} <b>${lessonsFor(k).length}</b></button>`).join('')}</div>`;
   const days = [0, 1, 2, 3, 4]; if (LS.some(l => l.day === 5)) days.push(5); if (LS.some(l => l.day === 6)) days.push(6);
   let s0 = 7 * 60, e0 = 19 * 60; LS.forEach(l => { s0 = Math.min(s0, Math.floor(tmin(l.start) / 60) * 60); e0 = Math.max(e0, Math.ceil(tmin(l.end) / 60) * 60); });
-  const PX = 0.95, H = (e0 - s0) * PX, now = new Date(), nm = now.getHours() * 60 + now.getMinutes(), td = wd(now);
+  const PX = 1.05, H = (e0 - s0) * PX, now = new Date(), nm = now.getHours() * 60 + now.getMinutes(), td = wd(now);
   let hrs = ''; for (let m = s0; m <= e0; m += 60) hrs += `<i style="top:${(m - s0) * PX}px">${pad(m / 60)}:00</i>`;
-  const head = `<div class="th"></div>` + days.map(d => `<div class="th ${d === td ? 'now' : ''}">${DAYS[d]}</div>`).join('');
-  const cols = days.map(d => `<div class="tcol ${d === td ? 'now' : ''}" style="height:${H}px;--hp:${60 * PX}">
-    ${LS.filter(l => l.day === d).map(l => { const s = subj(l.subjectId); return `<div class="lesson" data-act="les-edit" data-id="${l.id}" style="top:${(tmin(l.start) - s0) * PX}px;height:${(tmin(l.end) - tmin(l.start)) * PX - 2}px;--c:${lessonColor(l)}"><b>${esc(s?.name || '?')}</b><div class="lt">${l.start}–${l.end}${l.room ? ' · ' + esc(l.room) : ''}</div><div class="lt">${esc(l.kind)}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div>`; }).join('')}
+  const head = `<div class="th"></div>` + days.map(d => `<div class="th ${d === td ? 'now' : ''}"><small>${DAYS_S[d]}</small><b>${DAYS[d]}</b>${d === td ? '<em>dnes</em>' : ''}</div>`).join('');
+  const cols = days.map(d => `<div class="tcol ${d === td ? 'now' : ''}" data-act="tt-slot" data-day="${d}" data-s0="${s0}" data-px="${PX}" style="height:${H}px;--hp:${60 * PX}">
+    ${LS.filter(l => l.day === d).map(l => {
+      const s = subj(l.subjectId), live = d === td && nm >= tmin(l.start) && nm < tmin(l.end), past = d === td && nm >= tmin(l.end), h = (tmin(l.end) - tmin(l.start)) * PX - 3;
+      return `<div class="lesson ${live ? 'live' : ''} ${past ? 'past' : ''} ${h < 46 ? 'short' : ''}" data-act="les-edit" data-id="${l.id}" style="top:${(tmin(l.start) - s0) * PX}px;height:${h}px;--c:${lessonColor(l)}"><b>${LICON[l.kind] || '📌'} ${esc(s?.name || '?')}</b><div class="lt">${l.start}–${l.end}${l.room ? ' · 📍 ' + esc(l.room) : ''}</div><div class="lt">${esc(l.kind)}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div>`; }).join('')}
     ${d === td && nm >= s0 && nm <= e0 ? `<div class="nowline" style="top:${(nm - s0) * PX}px"></div>` : ''}</div>`).join('');
   return `<header class="page-h"><div><p class="eyebrow">Týždeň</p><h1>Rozvrh</h1></div>
   <div class="row wrap"><input type="file" id="ttfile" hidden accept=".ics,.csv,.txt" data-change="tt-file">
   <button class="btn" data-act="tt-import">📥 Importovať (.ics / .csv)</button><button class="btn" data-act="tt-template">CSV šablóna</button>
   ${LS.length ? '<button class="btn danger" data-act="tt-clear">Vymazať rozvrh</button>' : ''}<button class="btn primary" data-act="les-add">＋ Pridať hodinu</button></div></header>
   ${S.lessons.length ? '' : `<section class="card" style="margin-bottom:18px"><h2>Ako dostať rozvrh dovnútra?</h2><ol class="muted" style="line-height:1.8"><li><b>Súbor kalendára (.ics)</b> – ak ti škola/AIS umožňuje export rozvrhu do kalendára, stiahni súbor a klikni na „Importovať“.</li><li><b>Tabuľka (.csv)</b> – stiahni „CSV šablónu“, otvor ju v Exceli, vypíš hodiny (stĺpce: deň, od, do, predmet, miestnosť, vyučujúci, typ) a importuj.</li><li><b>Ručne</b> – tlačidlo „Pridať hodinu“. Predmety sa pri importe vytvoria automaticky.</li></ol></section>`}
-  ${semTabs}<section class="card ttwrap"><div class="tt" style="--n:${days.length}"><div style="display:contents">${head}</div><div class="hrs" style="height:${H}px">${hrs}</div>${cols}</div></section>${ttMobile(LS)}`;
+  <div class="ttbar">${semTabs}<span class="muted small ttbar-h">Klikni do prázdneho miesta pre novú hodinu</span></div>${ttBanner(LS)}
+  <section class="card ttwrap"><div class="tt" style="--n:${days.length}"><div style="display:contents">${head}</div><div class="hrs" style="height:${H}px">${hrs}</div>${cols}</div></section>${ttMobile(LS)}`;
 }
 function ttMobile(LS) {          // rozvrh ako zoznam po dňoch (zobrazuje sa len na telefóne)
   const td = wd(new Date()), days = [0, 1, 2, 3, 4, 5, 6].filter(d => d < 5 || LS.some(l => l.day === d));
   return `<div class="ttm">${days.map(d => {
     const ls = LS.filter(l => l.day === d).sort((a, b) => tmin(a.start) - tmin(b.start));
     return `<section class="card ${d === td ? 'today' : ''}"><div class="ch"><h2>${DAYS[d]}${d === td ? ' <span class="live-tag" style="background:var(--gold);color:#1b1608">DNES</span>' : ''}</h2><span class="muted small">${ls.length} ${pl(ls.length, ['hodina', 'hodiny', 'hodín'])}</span></div>
-    ${ls.length ? ls.map(l => { const s = subj(l.subjectId); return `<div class="les" data-act="les-edit" data-id="${l.id}" style="--c:${lessonColor(l)};cursor:pointer"><div class="tm">${l.start}–${l.end}</div><div class="bar"></div><div style="flex:1;min-width:0"><b>${esc(s?.name || '?')}</b><div class="muted small">${esc(l.kind)}${l.room ? ' · ' + esc(l.room) : ''}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div></div>`; }).join('') : '<div class="muted small">Voľný deň</div>'}</section>`;
+    ${ls.length ? ls.map(l => { const s = subj(l.subjectId); return `<div class="les" data-act="les-edit" data-id="${l.id}" style="--c:${lessonColor(l)};cursor:pointer"><div class="tm">${l.start}–${l.end}</div><div class="bar"></div><div style="flex:1;min-width:0"><b>${LICON[l.kind] || '📌'} ${esc(s?.name || '?')}</b><div class="muted small">${esc(l.kind)}${l.room ? ' · ' + esc(l.room) : ''}${l.teacher ? ' · ' + esc(l.teacher) : ''}</div></div></div>`; }).join('') : '<div class="muted small">Voľný deň</div>'}</section>`;
   }).join('')}</div>`;
 }
-function lessonForm(l) {
+function lessonForm(l, pre) {
   if (subjectsNeeded()) return;
   const fields = [
     { name: 'subjectId', label: 'Predmet', type: 'select', options: subjOpts(''), req: 1 },
     { name: 'day', label: 'Deň', type: 'select', options: DAYS.map((d, i) => [i, d]), half: 1 }, { name: 'kind', label: 'Typ', type: 'select', options: LKINDS, half: 1 },
     { name: 'start', label: 'Od', type: 'time', req: 1, half: 1 }, { name: 'end', label: 'Do', type: 'time', req: 1, half: 1 },
     { name: 'room', label: 'Miestnosť', half: 1 }, { name: 'teacher', label: 'Vyučujúci', half: 1 }];
-  openForm(l ? 'Upraviť hodinu' : 'Nová hodina', fields, l || { day: wd(new Date()), start: '08:00', end: '09:30', kind: 'Prednáška' }, v => {
+  openForm(l ? 'Upraviť hodinu' : 'Nová hodina', fields, l || { day: wd(new Date()), start: '08:00', end: '09:30', kind: 'Prednáška', ...pre }, v => {
     if (tmin(v.end) <= tmin(v.start)) { toast('Koniec musí byť po začiatku'); return false; }
     v.day = +v.day; if (l) Object.assign(l, v); else S.lessons.push({ id: uid(), ...v });
     save(); render();
@@ -671,7 +719,7 @@ function calcDeadline(f) {
 /* ====================== NASTAVENIA ====================== */
 function vSettings() {
   return `<header class="page-h"><div><p class="eyebrow">Správa</p><h1>Nastavenia a záloha</h1></div></header>
-  <div class="grid2"><section class="card"><h2>👤 Profil a vzhľad</h2><div class="fgrid" style="margin-top:12px"><label class="fld"><span>Ako ťa oslovovať?</span><input value="${esc(S.settings.name)}" placeholder="Tvoje meno" data-input="set-name"></label>
+  <div class="grid2"><section class="card"><h2>👤 Profil a vzhľad</h2><div class="avrow">${avatarHtml('big')}<div><div class="row wrap"><button class="btn" data-act="avatar-pick">📷 ${S.settings.avatar ? 'Zmeniť fotku' : 'Pridať profilovú fotku'}</button>${S.settings.avatar ? '<button class="btn danger" data-act="avatar-del">Odstrániť</button>' : ''}</div><p class="muted small" style="margin:6px 0 0">Zobrazí sa vedľa loga Iustitia. Fotka ostáva len u teba (a v synchronizácii).</p><input type="file" id="avfile" hidden accept="image/*" data-change="avatar-file"></div></div><div class="fgrid" style="margin-top:12px"><label class="fld"><span>Ako ťa oslovovať?</span><input value="${esc(S.settings.name)}" placeholder="Tvoje meno" data-input="set-name"></label>
   <label class="fld"><span>Vzhľad</span><select data-change="set-theme">${[['auto', 'Podľa systému'], ['light', 'Svetlý'], ['dark', 'Tmavý']].map(([v, l]) => `<option value="${v}" ${S.settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
   <label class="fld"><span>Aktuálny semester (prehľad a rozvrh)</span><select data-change="set-sem">${[['', 'Automaticky podľa dátumu'], ['ZS', 'Zimný semester'], ['LS', 'Letný semester']].map(([v, l]) => `<option value="${v}" ${(S.settings.sem || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div></section>
   <section class="card"><h2>💾 Záloha dát</h2><p class="muted small">Všetko (aj dokumenty) je uložené iba v tomto prehliadači. Ak vymažeš údaje prehliadača alebo presunieš súbor <code>index.html</code> inam, dáta sa nemusia zobraziť. Rob si preto zálohy – napr. raz za týždeň.</p>
@@ -776,10 +824,29 @@ const VIEWS = {
   predmety: ['Predmety', '🎓', vSubjects], zdroje: ['Nástroje', '🧰', vTools], nastavenia: ['Nastavenia', '⚙️', vSettings]
 };
 let route = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : 'prehlad';
+/* profilová fotka (vedľa loga, v nastaveniach a v prehľade) */
+function avatarHtml(cls = '') {
+  const a = S.settings.avatar, n = (S.settings.name || '').trim();
+  return a ? `<span class="av ${cls}"><img src="${a}" alt="Profil"></span>` : `<span class="av ${cls} empty">${n ? esc(n[0].toUpperCase()) : '👤'}</span>`;
+}
+function avatarResize(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const N = 256, c = document.createElement('canvas'); c.width = c.height = N; const ctx = c.getContext('2d'), s = Math.min(img.width, img.height);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, N, N); ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, N, N);
+      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', .86));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Súbor sa nepodarilo načítať ako obrázok')); }; img.src = url;
+  });
+}
 function buildSide() {
-  $('#side').innerHTML = `<div class="brand"><span class="logo">⚖️</span><div><b>Iustitia</b><small>študijný denník</small></div></div>
-  <nav>${Object.entries(VIEWS).map(([k, v]) => `<a href="#${k}" class="${k === route ? 'on' : ''}"><span>${v[1]}</span>${v[0]}</a>`).join('')}</nav>
-  <div class="foot"><div class="pill" id="sbT"></div><button class="btn" data-act="refresh-ui" title="Prekresliť zobrazenie bez obnovenia celej stránky">↻ Obnoviť zobrazenie</button><button class="btn" data-act="theme">🌓 Vzhľad</button></div>`;
+  const NAVG = [['Štúdium', ['prehlad', 'ulohy', 'kalendar', 'rozvrh']], ['Materiály', ['dokumenty', 'poznamky', 'kartky', 'predmety']], ['Nástroje', ['sustredenie', 'zdroje']], ['Aplikácia', ['nastavenia']]];
+  const navLink = k => { const v = VIEWS[k]; return v ? `<a href="#${k}" class="${k === route ? 'on' : ''}"><span>${v[1]}</span><em>${v[0]}</em></a>` : ''; };
+  $('#side').innerHTML = `<div class="brand"><span class="logo">⚖️</span><div class="brand-t"><b>Iustitia</b><small>študijný denník</small></div></div>
+  <a href="#nastavenia" class="prof" title="Upraviť profil">${avatarHtml()}<span class="prof-t"><b>${esc(S.settings.name || 'Môj profil')}</b><small>${S.settings.avatar ? 'Upraviť profil' : 'Pridať fotku'}</small></span></a>
+  <nav>${NAVG.map(([g, ks]) => `<div class="navgrp">${g}</div>${ks.map(navLink).join('')}`).join('')}${Object.keys(VIEWS).filter(k => !NAVG.some(g => g[1].includes(k))).map(navLink).join('')}</nav>
+  <div class="foot"><div class="pill" id="sbT"></div>${(() => { try { return syncChipHtml(); } catch (e) { return ''; } })()}<button class="btn" data-act="refresh-ui" title="Prekresliť zobrazenie bez obnovenia celej stránky">↻ Obnoviť zobrazenie</button><button class="btn" data-act="theme">🌓 Vzhľad</button></div>`;
   updTimer();
 }
 function render() {
@@ -884,7 +951,7 @@ const INP = {
   'note-title': v => noteUpd({ title: v }), 'note-subj': v => noteUpd({ subjectId: v }),
   noteQ: v => { ui.noteQ = v; const l = $('#nlist'); if (l) l.innerHTML = noteListHtml(); },
   'note-color': (v, el) => { fmt(el.dataset.nc, v); if (el.previousElementSibling) el.previousElementSibling.style.borderBottomColor = v; },
-  'set-name': v => { S.settings.name = v; save(); }
+  'set-name': v => { S.settings.name = v; save(); const a = document.querySelector('.brand-av'); if (a) a.innerHTML = avatarHtml(); }
 };
 function noteUpd(p) { const n = curNote(); if (!n) return; Object.assign(n, p, { updated: Date.now() }); save(); const l = $('#nlist'); if (l) l.innerHTML = noteListHtml(); }
 document.addEventListener('input', e => { const k = e.target.dataset.input; if (k && INP[k]) INP[k](e.target.value, e.target); });
@@ -1201,7 +1268,7 @@ function revealInit() {
 const render0 = render;
 render = function () {
   render0(); const changed = lastRoute !== route; lastRoute = route;
-  if (changed) { revealInit(); if (!REDUCED) $('#main').animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'ease-out' }); }
+  if (changed) { revealInit(); if (!REDUCED) { const an = $('#main').animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'ease-out' }); setTimeout(() => { try { an.cancel(); } catch (e) { } }, 500); } }   /* po 0,5 s sa animácia vždy zruší, aby nemohla ostať zaseknutá */
   onScroll();
 };
 /* efekt kliknutia – pulz v mieste kurzora (prežije aj prekreslenie stránky) */
@@ -1215,15 +1282,31 @@ document.addEventListener('pointerdown', e => {
 /* ====================== SYNCHRONIZÁCIA (počítač doma / Google Drive) ====================== */
 let docsLoaded = false;
 const SYNC = { mode: 'off', on: false, rev: 0, dirty: false, busy: false, again: false, timer: null, last: 0, err: '', prog: '', pristine: false, local: true, loop: false };
-const SCOLL = ['subjects', 'tasks', 'events', 'lessons', 'habits', 'cards', 'notes', 'sessions', 'folders'];
 const modeKey = () => 'iustitia.sync' + (SYNC.mode === 'server' ? '' : '.' + SYNC.mode);
-const syncSave = () => { try { localStorage.setItem(modeKey(), JSON.stringify({ rev: SYNC.rev, dirty: SYNC.dirty })); } catch (e) { } };
-function syncSoon() { if (!SYNC.on) return; clearTimeout(SYNC.timer); SYNC.timer = setTimeout(syncNow, 1200); }
+const syncSave = () => { try { localStorage.setItem(modeKey(), JSON.stringify({ rev: SYNC.rev, dirty: SYNC.dirty, ok: SYNC.ok || 0 })); } catch (e) { } };
+function syncSoon() { if (!SYNC.on) return; clearTimeout(SYNC.timer); SYNC.timer = setTimeout(() => syncNow(), 8000); }   // zmeny sa zhromaždia a odošlú naraz (nie po každom stlačení klávesu)
 function syncTouch() { if (!SYNC.on) return; SYNC.dirty = true; syncSave(); syncSoon(); }
-function mergeState(srv, loc) {
-  const out = Object.assign(blank(), srv);
-  SCOLL.forEach(k => { const m = new Map(); (srv[k] || []).forEach(x => m.set(x.id, x)); (loc[k] || []).forEach(x => m.set(x.id, x)); out[k] = [...m.values()]; });
-  out.settings = Object.assign(blank().settings, srv.settings, loc.settings); out.docDel = Object.assign({}, srv.docDel, loc.docDel);
+/* zlúčenie po položkách: vyhráva novšia úprava (_m), zmazanie vyhráva nad staršou úpravou, poznámky upravené na oboch miestach naraz sa nestratia (vznikne kópia) */
+function mergeState(srv, loc, since) {
+  const out = Object.assign(blank(), srv), del = {};
+  for (const src of [srv.del, loc.del]) for (const [id, t] of Object.entries(src || {})) del[id] = Math.max(del[id] || 0, t);
+  const conflicts = [];
+  SCOLL.forEach(k => {
+    const m = new Map(); (srv[k] || []).forEach(x => m.set(x.id, x));
+    (loc[k] || []).forEach(x => {
+      const o = m.get(x.id); if (!o) { m.set(x.id, x); return; }
+      const lm = x._m || 0, rm = o._m || 0;
+      if (k === 'notes' && since && lm > since && rm > since && jsonNoM(x) !== jsonNoM(o)) {
+        const older = lm >= rm ? o : x, newer = lm >= rm ? x : o; m.set(x.id, newer);
+        const cp = JSON.parse(JSON.stringify(older)); cp.id = uid(); cp.title = (cp.title || 'Poznámka') + ' (z druhého zariadenia)'; cp._m = Date.now(); m.set(cp.id, cp); conflicts.push(cp.title);
+      } else if (lm >= rm) m.set(x.id, x);
+    });
+    out[k] = [...m.values()].filter(x => !(del[x.id] && (x._m || 0) <= del[x.id]));
+  });
+  const alive = new Set(SCOLL.flatMap(k => out[k].map(x => x.id)));
+  Object.keys(del).forEach(id => { if (alive.has(id)) delete del[id]; });
+  out.del = del; out.settings = Object.assign(blank().settings, srv.settings, loc.settings); out.docDel = Object.assign({}, srv.docDel, loc.docDel);
+  if (conflicts.length) setTimeout(() => toast('ℹ️ Poznámka bola upravená na dvoch miestach naraz – obe verzie som zachoval'), 300);
   return out;
 }
 const rawSaveS = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
@@ -1258,8 +1341,28 @@ function loadGIS() {
     s.onerror = () => rej(new Error('Nepodarilo sa načítať prihlásenie Google (si pripojený na internet?)')); document.head.append(s);
   });
 }
+/* stolná aplikácia: prihlásenie prebehne v bežnom prehliadači, server drží trvalý obnovovací token (okno Googlu vo vnútri aplikácie Google blokuje) */
+let deskP = null;
+const deskInfo = () => deskP || (deskP = fetch('/api/gdrive/status').then(r => r.ok ? r.json() : { desktop: false }).then(j => j && typeof j === 'object' ? j : { desktop: false }).catch(() => ({ desktop: false })));
+async function deskToken() {
+  const force = DRIVE.force; DRIVE.force = false;
+  const r = await fetch('/api/gdrive/token' + (force ? '?force=1' : '')); if (!r.ok) return false;
+  const j = await r.json(); DRIVE.token = j.token; DRIVE.exp = j.exp;
+  try { localStorage.setItem('iustitia.gconn', '1'); } catch (e) { } return true;
+}
+async function driveAuthDesk(interactive) {
+  if (await deskToken()) return DRIVE.token;
+  if (!interactive) throw new Error('AUTH');
+  const id = driveClientId(); if (!id) throw new Error('Chýba Google Client ID – pozri Nastavenia → Synchronizácia.');
+  const s = await fetch('/api/gdrive/start', { method: 'POST', body: JSON.stringify({ clientId: id }) }), sj = await s.json().catch(() => ({}));
+  if (!s.ok) throw new Error(sj.error?.message || 'Prihlásenie sa nepodarilo spustiť');
+  window.open(sj.url, '_blank'); toast('🌐 Dokonči prihlásenie v otvorenom prehliadači…');
+  for (let i = 0; i < 120; i++) { await new Promise(r => setTimeout(r, 1500)); if (await deskToken()) return DRIVE.token; }
+  throw new Error('Prihlásenie vypršalo – skús znova.');
+}
 function driveAuth(interactive) {
   return new Promise(async (res, rej) => {
+    try { if ((await deskInfo()).desktop) return driveAuthDesk(interactive).then(res, rej); } catch (e) { return rej(e); }
     try { await loadGIS(); } catch (e) { return rej(e); }
     const id = driveClientId(); if (!id) return rej(new Error('Chýba Google Client ID – pozri Nastavenia → Synchronizácia.'));
     if (!DRIVE.client || DRIVE.clientId !== id) { DRIVE.clientId = id; DRIVE.client = google.accounts.oauth2.initTokenClient({ client_id: id, scope: DSCOPE, callback: r => DRIVE.cb && DRIVE.cb(r), error_callback: e => DRIVE.cb && DRIVE.cb({ error: e?.type || 'popup' }) }); }
@@ -1275,11 +1378,12 @@ function driveAuth(interactive) {
 async function driveToken() {
   if (window.__DRIVE_TOKEN) return window.__DRIVE_TOKEN;
   if (DRIVE.token && Date.now() < DRIVE.exp - 60000) return DRIVE.token;
+  if ((await deskInfo()).desktop && await deskToken()) return DRIVE.token;   // stolná aplikácia: obnovenie potichu cez server
   throw new Error('AUTH');
 }
 async function dfetch(url, opts = {}) {
   const t = await driveToken(), r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + t } });
-  if (r.status === 401) { DRIVE.token = ''; throw new Error('AUTH'); }
+  if (r.status === 401) { DRIVE.token = ''; DRIVE.force = true; throw new Error('AUTH'); }
   if (!r.ok) throw new Error('Google Drive (' + r.status + ')'); return r;
 }
 async function dlist() {
@@ -1296,7 +1400,11 @@ async function dup(id, meta, blob) {            // nahranie súboru (multipart) 
 const SBdrive = {
   file(name) { return DRIVE.files.find(f => f.name === name); },
   store(nf) { const i = DRIVE.files.findIndex(f => f.id === nf.id); if (i >= 0) DRIVE.files[i] = nf; else DRIVE.files.push(nf); },
-  async begin() { DRIVE.files = await dlist(); },
+  async begin(full) {                          // celý zoznam súborov len občas; pri bežnej kontrole stačí pozrieť revíziu stavu (1 malý dotaz)
+    const f = this.file('state.json');
+    if (full || !f || !DRIVE.files.length) { DRIVE.files = await dlist(); return; }
+    this.store({ ...f, ...(await (await dfetch(`${DAPI()}/files/${f.id}?fields=id,name,appProperties`)).json()) });
+  },
   async getState(rev) {
     const f = this.file('state.json'); if (!f) return { rev: 0, same: rev === 0 };
     const rr = +(f.appProperties?.rev || 0); if (rr === rev) return { rev: rr, same: true };
@@ -1335,15 +1443,15 @@ async function syncState() {
     let changed = false;
     for (let i = 0; i < 3; i++) {
       const r = await sb.putState(SYNC.rev, S);
-      if (r.conflict) { S = mergeState(r.data || {}, S); SYNC.rev = r.rev; rawSaveS(); changed = true; continue; }
+      if (r.conflict) { S = mergeState(r.data || {}, S, SYNC.ok); snapReset(); SYNC.rev = r.rev; rawSaveS(); changed = true; continue; }
       SYNC.rev = r.rev; SYNC.dirty = false; syncSave(); return changed;
     }
     return changed;
   }
   const j = await sb.getState(SYNC.rev); if (j.same || !j.data) return false;
   if (editingNow()) return false;                       // neprepisuj to, čo práve píšeš – skúsi sa neskôr
-  if (SYNC.rev === 0 && !SYNC.pristine) { S = mergeState(j.data, S); SYNC.rev = j.rev; SYNC.dirty = true; rawSaveS(); syncSave(); syncSoon(); return true; }
-  const b = blank(); S = Object.assign(b, j.data, { settings: Object.assign(b.settings, j.data.settings) }); SYNC.rev = j.rev; SYNC.dirty = false; SYNC.pristine = false; rawSaveS(); syncSave(); applyTheme(); return true;
+  if (SYNC.rev === 0 && !SYNC.pristine) { S = mergeState(j.data, S, 0); snapReset(); SYNC.rev = j.rev; SYNC.dirty = true; rawSaveS(); syncSave(); syncSoon(); return true; }
+  const b = blank(); S = Object.assign(b, j.data, { settings: Object.assign(b.settings, j.data.settings) }); snapReset(); SYNC.rev = j.rev; SYNC.dirty = false; SYNC.pristine = false; rawSaveS(); syncSave(); applyTheme(); return true;
 }
 const LAZY_MB = 25;   // na telefóne sa väčšie dokumenty sťahujú až pri otvorení
 async function ensureBlob(d) {
@@ -1381,23 +1489,47 @@ async function syncDocs() {
   }
   SYNC.prog = ''; return changed;
 }
+/* ukazovateľ stavu synchronizácie (vľavo dole) */
+function syncChipState() {
+  try {
+    if (!SYNC.on) return null;
+    if (navigator.onLine === false) return ['off', '📴 Bez internetu · odošle sa neskôr'];
+    if (SYNC.busy || SYNC.prog) return ['busy', '⏳ Synchronizujem…'];
+    if (SYNC.err) return ['err', DRIVE.needAuth ? '🔑 Treba sa prihlásiť do Google' : '⚠️ Synchronizácia zlyhala · skúsiť znova'];
+    if (SYNC.dirty) return ['busy', '⏳ Čaká na odoslanie…'];
+    if (SYNC.last) { const m = Math.round((Date.now() - SYNC.last) / 60000); return ['ok', '✅ Synchronizované · ' + (m < 1 ? 'práve teraz' : 'pred ' + m + ' min')]; }
+    return ['busy', '⏳ Pripájam…'];
+  } catch (e) { return null; }
+}
+function syncChipHtml() { const s = syncChipState(); return `<button class="schip ${s ? s[0] : ''}" id="schip" data-act="${s && s[0] === 'err' && DRIVE.needAuth ? 'pill-auth' : 'sync-now'}" title="Klikni pre okamžitú synchronizáciu" ${s ? '' : 'hidden'}>${s ? s[1] : ''}</button>`; }
+const schipM = Object.assign(document.createElement('button'), { id: 'schipM', hidden: true }); schipM.dataset.act = 'sync-now'; document.body.append(schipM);   // na telefóne (spodné menu nemá miesto) – ukáže sa len pri probléme
+function updSyncChip() {
+  const s0 = syncChipState(); schipM.hidden = !s0 || s0[0] === 'ok' || s0[0] === 'busy' && !SYNC.err; if (s0) { schipM.className = 'schip ' + s0[0]; schipM.textContent = s0[1]; schipM.dataset.act = s0[0] === 'err' && DRIVE.needAuth ? 'pill-auth' : 'sync-now'; }
+  const el = $('#schip'); if (!el) return; const s = syncChipState(); el.hidden = !s; if (s) { el.className = 'schip ' + s[0]; el.textContent = s[1]; el.dataset.act = s[0] === 'err' && DRIVE.needAuth ? 'pill-auth' : 'sync-now'; } }
+setInterval(updSyncChip, 20000);
+addEventListener('online', () => { updSyncChip(); syncNow(); }); addEventListener('offline', updSyncChip);
 function showPill() { const p = $('#syncpill'); if (p) p.classList.toggle('show', DRIVE.needAuth && (DRIVE.failed || localStorage.getItem('iustitia.autorenew') === 'off')); }
-async function syncNow() {
+async function syncNow(force) {
   if (!SYNC.on) return;
-  if (!docsLoaded) { setTimeout(syncNow, 400); return; }
+  if (!docsLoaded) { setTimeout(() => syncNow(force), 400); return; }
+  if (force) SYNC.forceFull = true;
   if (SYNC.mode === 'drive' && DRIVE.needAuth && !window.__DRIVE_TOKEN) return;
   if (SYNC.busy) { if (Date.now() - (SYNC.busyAt || 0) > 180000) SYNC.busy = false; else { SYNC.again = true; return; } }   // zaseknutá synchronizácia sa po 3 min uvoľní
   SYNC.busy = true; SYNC.busyAt = Date.now(); let changed = false;
-  try { await SB().begin(); changed = await syncState(); changed = (await syncDocs()) || changed; SYNC.last = Date.now(); SYNC.err = ''; DRIVE.needAuth = false; DRIVE.failed = false; }
+  if (navigator.onLine === false) { SYNC.busy = false; updSyncChip(); return; }
+  updSyncChip();
+  /* dokumenty sa kontrolujú len keď sa niečo zmenilo, ručne, alebo raz za 5 minút – nie pri každej kontrole stavu */
+  const full = SYNC.forceFull || SYNC.docsDirty || !SYNC.docsAt || Date.now() - SYNC.docsAt > 300000 || Object.keys(S.docDel || {}).length > 0; SYNC.forceFull = false;
+  try { await SB().begin(full); changed = await syncState(); if (full) { changed = (await syncDocs()) || changed; SYNC.docsAt = Date.now(); SYNC.docsDirty = false; } SYNC.last = Date.now(); SYNC.polled = SYNC.last; if (!SYNC.dirty) { SYNC.ok = SYNC.last; syncSave(); } SYNC.err = ''; DRIVE.needAuth = false; DRIVE.failed = false; }
   catch (e) {
     if (e.message === 'AUTH') { DRIVE.needAuth = true; SYNC.err = 'Treba sa prihlásiť do Google – klikni na „☁ Obnoviť synchronizáciu“.'; }
     else SYNC.err = e.message || 'chyba spojenia';
   }
-  SYNC.busy = false; SYNC.prog = ''; showPill(); if (route === 'nastavenia') syncInfo();
+  SYNC.busy = false; SYNC.prog = ''; showPill(); updSyncChip(); if (route === 'nastavenia') syncInfo();
   if (changed && !editingNow()) render();
   if (SYNC.again) { SYNC.again = false; syncSoon(); }
 }
-function initSync() {
+async function initSync() {
   SYNC.on = false; clearTimeout(SYNC.timer);
   SYNC.mode = localStorage.getItem('iustitia.syncmode') || (AB.server ? 'server' : 'off');
   if (SYNC.mode === 'server' && !AB.server) SYNC.mode = 'off';
@@ -1405,13 +1537,22 @@ function initSync() {
   showPill(); if (SYNC.mode === 'off') return;
   SYNC.pristine = localStorage.getItem(KEY) === null;
   const st = (() => { try { return JSON.parse(localStorage.getItem(modeKey())) || {}; } catch (e) { return {}; } })();
-  SYNC.rev = st.rev || 0; SYNC.dirty = !!st.dirty || (!SYNC.pristine && SYNC.rev === 0); SYNC.err = '';
+  SYNC.rev = st.rev || 0; SYNC.ok = st.ok || 0; SYNC.dirty = !!st.dirty || (!SYNC.pristine && SYNC.rev === 0); SYNC.err = '';
   if (SYNC.mode === 'drive') {
     try { const t = JSON.parse(localStorage.getItem('iustitia.gtok')); if (t && t.e > Date.now() + 60000) { DRIVE.token = t.t; DRIVE.exp = t.e; } } catch (e) { }
+    if (!DRIVE.token && (await deskInfo()).desktop) { try { await deskToken(); } catch (e) { } }
     if (!DRIVE.token && !window.__DRIVE_TOKEN) { if (localStorage.getItem('iustitia.gconn')) { DRIVE.needAuth = true; showPill(); } else { SYNC.err = 'Google Drive ešte nie je pripojený – Nastavenia → Synchronizácia.'; return; } }
   }
   SYNC.on = true; syncNow();
-  if (!SYNC.loop) { SYNC.loop = true; setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 10000); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); }); }
+  if (!SYNC.loop) {
+    SYNC.loop = true;
+    /* kontrola zmien z druhého zariadenia: server každú minútu, Google Drive každé 3 minúty – a len keď je okno viditeľné */
+    setInterval(() => { if (document.visibilityState === 'visible' && Date.now() - (SYNC.polled || 0) >= (SYNC.mode === 'drive' ? 180000 : 60000)) syncNow(); }, 20000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') { if (Date.now() - (SYNC.polled || 0) > 30000) syncNow(); }
+      else if (SYNC.dirty) syncNow();                                   // pri odchode z okna odošli, čo je rozpracované
+    });
+  }
 }
 function setSyncMode(m) {
   try { localStorage.setItem('iustitia.syncmode', m); } catch (e) { }
@@ -1439,6 +1580,10 @@ async function syncInfo() {
     const id = driveClientId();
     h += `<p>Dáta a dokumenty sa ukladajú do <b>skrytého priečinka aplikácie na tvojom Google Drive</b> (zadarmo, 15 GB). Nikto iný k nim nemá prístup a v zozname súborov na Drive ich neuvidíš. Na každom zariadení sa prihlás tým istým Google účtom.</p>`;
     if (!window.IUSTITIA_CONFIG?.googleClientId) h += `<div class="row wrap" style="margin:8px 0"><input id="gclient" placeholder="Google Client ID (…apps.googleusercontent.com)" value="${esc(localStorage.getItem('iustitia.gclient') || '')}" style="flex:1;min-width:220px"><button class="btn" data-act="drive-client-save">Uložiť</button></div>`;
+    const desk = await deskInfo();
+    if (desk.desktop) h += `<div class="card" style="margin:8px 0;background:var(--gold-soft)"><p style="margin:0 0 8px"><b>🖥️ Stolná aplikácia:</b> Google nepustí prihlásenie vo vnútri okna aplikácie, preto sa prihlásiš vo svojom <b>bežnom prehliadači</b>. Výhoda: prihlásenie sa potom obnovuje samo, nemusíš ho opakovať každú hodinu.</p>
+      <ol class="small" style="margin:0 0 8px 18px;line-height:1.6"><li>V Google Cloud → <i>Credentials</i> → tvoj OAuth klient → do <b>Authorized redirect URIs</b> pridaj <code>http://localhost:8765/oauth-cb</code> a ulož.</li><li>Na tej istej stránke skopíruj <b>Client secret</b> a vlož ho sem:</li></ol>
+      <div class="row wrap"><input id="gsecret" type="password" placeholder="${desk.hasSecret ? '✅ Client secret je uložený (vlož nový, ak ho chceš zmeniť)' : 'Client secret (GOCSPX-…)'}" autocomplete="off" style="flex:1;min-width:220px"><button class="btn" data-act="drive-secret-save">Uložiť</button></div></div>`;
     h += `<div class="row wrap"><button class="btn primary" data-act="drive-connect" ${id ? '' : 'disabled'}>${localStorage.getItem('iustitia.gconn') ? '🔑 Obnoviť prihlásenie do Google' : '🔑 Pripojiť Google Drive'}</button>${localStorage.getItem('iustitia.gconn') ? '<button class="btn danger" data-act="drive-disconnect">Odpojiť</button>' : ''}</div>`;
     h += `<p class="muted" style="margin-top:10px">${id ? '' : 'Najprv vlož Google Client ID (postup je v súbore <b>NAVOD-telefon-zadarmo.md</b>). '}Prvá synchronizácia nahrá všetky dokumenty na Drive – rob ju radšej na rýchlej domácej Wi-Fi. Veľké dokumenty (nad 25 MB) sa na telefón stiahnu až pri otvorení. Prihlásenie do Google platí približne hodinu – potom sa v rohu objaví tlačidlo „☁ Obnoviť synchronizáciu“.</p>`;
     h += `<label class="row" style="margin-top:6px;gap:8px;align-items:flex-start"><input type="checkbox" style="width:auto;margin-top:4px" data-change="autorenew" ${localStorage.getItem('iustitia.autorenew') !== 'off' ? 'checked' : ''}><span>Automaticky obnovovať prihlásenie pri klepnutí (ak to Google nevie urobiť potichu, na okamih sa otvorí okno – vtedy sa táto voľba sama vypne).</span></label>`;
@@ -1458,7 +1603,7 @@ async function syncInfo() {
 }
 CH['sync-mode'] = el => setSyncMode(el.value);
 Object.assign(A, {
-  'sync-now': async () => { if (!SYNC.on) return toast('Synchronizácia nie je zapnutá'); SYNC.again = false; await syncNow(); toast(SYNC.err ? '⚠️ ' + SYNC.err : '✅ Synchronizované'); },
+  'sync-now': async () => { if (!SYNC.on) return toast('Synchronizácia nie je zapnutá'); SYNC.again = false; await syncNow(true); toast(SYNC.err ? '⚠️ ' + SYNC.err : '✅ Synchronizované'); },
   'sync-pin': async () => {
     const pin = $('#syncpin').value; if (pin.length < 6) return toast('Heslo musí mať aspoň 6 znakov');
     const r = await fetch('/api/sync/pin', { method: 'POST', body: JSON.stringify({ pin }) }); if (!r.ok) return toast('⚠️ ' + ((await r.json().catch(() => ({}))).error?.message || 'Chyba'));
@@ -1470,7 +1615,13 @@ Object.assign(A, {
     try { await driveAuth(true); DRIVE.needAuth = false; DRIVE.failed = false; showPill(); toast('✅ Google Drive pripojený'); if (SYNC.mode !== 'drive') setSyncMode('drive'); else { SYNC.on = true; initSync(); } render(); }
     catch (e) { toast('⚠️ ' + (e.message === 'AUTH' ? 'Prihlásenie sa nepodarilo alebo bolo zrušené' : e.message)); }
   },
+  'drive-secret-save': async () => {
+    const s = $('#gsecret').value.trim(); if (!s) return toast('Vlož Client secret');
+    const r = await fetch('/api/gdrive/secret', { method: 'POST', body: JSON.stringify({ secret: s }) }); if (!r.ok) return toast('⚠️ ' + ((await r.json().catch(() => ({}))).error?.message || 'Chyba'));
+    deskP = null; toast('Client secret uložený – teraz klikni na „Pripojiť Google Drive“'); syncInfo();
+  },
   'drive-disconnect': () => {
+    deskInfo().then(d => { if (d.desktop) fetch('/api/gdrive', { method: 'DELETE' }).catch(() => { }); deskP = null; });
     try { if (DRIVE.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(DRIVE.token, () => { }); } catch (e) { }
     DRIVE.token = ''; DRIVE.needAuth = false; ['iustitia.gtok', 'iustitia.gconn'].forEach(k => localStorage.removeItem(k)); SYNC.on = false; showPill(); toast('Google Drive odpojený'); render();
   },
@@ -1500,7 +1651,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 Promise.resolve(AB.ready).then(() => initSync());
 
 /* ====================== verzia a aktualizácia aplikácie ====================== */
-const APP_VERSION = '2026-12-07 · bez vyskakovacích okien prihlásenia';
+const APP_VERSION = '2026-12-08 · nový dizajn';
 function updateSettingsHtml() {
   return `<section class="card"><h2>🔄 Aktualizácia aplikácie</h2><p class="muted small">Verzia v tomto zariadení: <b>${APP_VERSION}</b>. Ak si na web nahral novú verziu a telefón ukazuje starú, klikni na tlačidlo – vymaže sa len uložená kópia stránky, tvoje dáta ostanú.</p><button class="btn primary" data-act="app-update">Aktualizovať aplikáciu</button></section>`;
 }
@@ -1699,7 +1850,61 @@ function logErr(kind, e) {
   ERRS.length = Math.min(ERRS.length, 30); try { localStorage.setItem('iustitia.errs', JSON.stringify(ERRS)); } catch (x) { }
 }
 /* uvoľní všetko, čo by mohlo blokovať klikanie (neviditeľné okná, zaseknuté pomocné stavy) */
+/* nájde a zneškodní čokoľvek, čo leží nad hlavnou časťou a požiera kliky; vráti zoznam nájdených blokátorov */
+function unblock() {
+  const found = [];
+  try {
+    const m = $('#main'); if (!m) return found;
+    document.querySelectorAll('[inert]').forEach(e => { e.removeAttribute('inert'); found.push('inert ' + e.tagName); });
+    [document.documentElement, document.body, m].forEach(e => { if (getComputedStyle(e).pointerEvents === 'none') { e.style.setProperty('pointer-events', 'auto', 'important'); found.push('pointer-events:none na ' + e.tagName); } });
+    if (document.querySelector('dialog[open]')) return found;
+    const r = m.getBoundingClientRect(), x0 = Math.max(r.left, 0) + 12, x1 = Math.min(r.right, innerWidth) - 12, y0 = Math.max(r.top, 0) + 12, y1 = Math.min(r.bottom, innerHeight) - 12;
+    if (x1 <= x0 || y1 <= y0) return found;
+    const seen = new Set();
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) {
+      const t = document.elementFromPoint(x0 + (x1 - x0) * i / 5, y0 + (y1 - y0) * j / 5);
+      if (!t || m.contains(t) || t.closest('#side,dialog,#totop,#syncpill,#toast') || seen.has(t)) continue; seen.add(t);
+      const d = `${t.tagName.toLowerCase()}${t.id ? '#' + t.id : ''}${t.className && typeof t.className === 'string' ? '.' + t.className.trim().replace(/\s+/g, '.') : ''}`;
+      found.push(d);
+      if (t === document.documentElement || t === document.body) {
+        /* stránka je „priehľadná“ pre kliky – zistí prečo, zapíše podrobnosti a opraví */
+        const cs = getComputedStyle(m), an = [...document.getAnimations()].map(a => `${a.playState}:${a.effect?.target?.id || a.effect?.target?.tagName || '?'}`).slice(0, 6).join(',');
+        found.push(`main[vis=${cs.visibility} pe=${cs.pointerEvents} op=${cs.opacity} disp=${cs.display} tr=${cs.transform} cv=${cs.contentVisibility}] animácie=[${an}] modal=${document.querySelectorAll(':modal').length}`);
+        document.getAnimations().forEach(a => { try { a.cancel(); } catch (e) { } });
+        [m, document.body].forEach(e => { e.style.setProperty('visibility', 'visible', 'important'); e.style.setProperty('pointer-events', 'auto', 'important'); e.style.removeProperty('content-visibility'); });
+        break;
+      }
+      t.style.setProperty('pointer-events', 'none', 'important');
+    }
+    if (found.length) logErr('blokátor kliknutia', new Error(found.join(' | ')));
+  } catch (e) { logErr('odblokovanie', e); }
+  return found;
+}
+/* je hlavná časť „mŕtva“? (na jej mieste odpovedá holé pozadie) */
+function stillStuck() {
+  try {
+    const m = $('#main'); if (!m || document.querySelector('dialog[open]')) return false;
+    const r = m.getBoundingClientRect(), x0 = Math.max(r.left, 0) + 12, x1 = Math.min(r.right, innerWidth) - 12, y0 = Math.max(r.top, 0) + 12, y1 = Math.min(r.bottom, innerHeight) - 12;
+    if (x1 <= x0 || y1 <= y0) return false;
+    let bad = 0; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const t = document.elementFromPoint(x0 + (x1 - x0) * i / 2, y0 + (y1 - y0) * j / 2); if (t === document.body || t === document.documentElement) bad++; }
+    return bad >= 5;
+  } catch (e) { return false; }
+}
+/* posledná záchrana – rovnaké ako F5, ale automaticky (najviac raz za 10 s) */
+function hardRecover(why) {
+  try {
+    const last = +sessionStorage.getItem('iustitia.rec') || 0; if (Date.now() - last < 10000) return false;
+    sessionStorage.setItem('iustitia.rec', Date.now()); logErr('automatické obnovenie stránky', new Error(why));
+    if (nTimer) flushNote(); rawSaveS(); setTimeout(() => location.reload(), 150); return true;
+  } catch (e) { return false; }
+}
+document.addEventListener('pointerdown', e => {
+  if (e.target !== document.body && e.target !== document.documentElement) return;
+  const m = $('#main'); if (!m) return; const r = m.getBoundingClientRect();
+  if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) { unblock(); if (stillStuck()) hardRecover('kliknutie na prázdne pozadie namiesto stránky'); }
+}, true);
 function heal() {
+  unblock();
   try {
     document.querySelectorAll('.burst').forEach(b => b.remove());
     document.querySelectorAll('dialog[open]').forEach(d => { const r = d.getBoundingClientRect(); if (!d.isConnected || r.width < 2 || r.height < 2) { try { d.close(); } catch (e) { } d.remove(); } });
@@ -1712,6 +1917,23 @@ window.addEventListener('error', e => { if (e.message && e.message !== 'Script e
 window.addEventListener('unhandledrejection', e => logErr('prísľub', e.reason));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') heal(); });
 window.addEventListener('focus', heal); window.addEventListener('pageshow', heal);
+window.addEventListener('hashchange', () => setTimeout(heal, 0));
+/* poistka 1: nič nesmie zostať neviditeľné (postupné zobrazovanie kariet) */
+setInterval(() => { document.querySelectorAll('#main .rv:not(.in)').forEach(el => { if (!el.dataset.rvT) el.dataset.rvT = Date.now(); else if (Date.now() - el.dataset.rvT > 2500 && el.offsetHeight > 0) { el.classList.remove('rv', 'in'); } }); }, 1000);
+/* poistka 2: ak klik padne na neviditeľný prvok alebo na „prázdnu“ vrstvu, zaznamenaj ju, zneškodni a prekresli */
+document.addEventListener('pointerdown', e => {
+  try {
+    const t = e.target; if (!(t instanceof Element)) return;
+    if (t.closest('dialog') || t.closest('.rv')) return;
+    const cs = getComputedStyle(t);
+    if (cs.opacity === '0' || cs.visibility === 'hidden') {
+      logErr('blokujúca vrstva', new Error(`${t.tagName.toLowerCase()}${t.id ? '#' + t.id : ''}.${String(t.className).trim().replace(/\s+/g, '.')} (opacity ${cs.opacity})`));
+      heal();
+    }
+  } catch (x) { }
+}, true);
+/* poistka 3: zaznamená, keď sa celá stránka na chvíľu zasekla (dlhé spracovanie), aby sa dala nájsť príčina */
+(() => { let last = Date.now(); setInterval(() => { const now = Date.now(), gap = now - last - 1000; last = now; if (gap > 2500 && document.visibilityState === 'visible') logErr('zasekla sa stránka', new Error('vlákno bolo zablokované ' + (gap / 1000).toFixed(1) + ' s')); }, 1000); })();
 /* vykresľovanie nikdy nesmie nechať stránku „mŕtvu“ */
 const renderUnsafe = render;
 render = function () {
@@ -1729,7 +1951,252 @@ function diagSettingsHtml() {
   ${ERRS.length ? `<div class="small" style="max-height:220px;overflow:auto;font-family:ui-monospace,Consolas,monospace;line-height:1.5">${ERRS.map(x => `<div style="margin-bottom:8px"><b>${esc(x.t)}</b> · ${esc(x.kind)}<br>${esc(x.msg)}<br><span class="muted">${esc(x.where)}</span></div>`).join('')}</div>` : '<p class="small">✅ Žiadne zachytené chyby.</p>'}</section>`;
 }
 Object.assign(A, {
-  'refresh-ui': () => { heal(); render(); SYNC.again = false; try { syncNow(); } catch (e) { } toast('↻ Zobrazenie obnovené'); },
+  'refresh-ui': () => { const f = unblock(); heal(); render(); if (stillStuck()) { try { sessionStorage.removeItem('iustitia.rec'); } catch (e) { } hardRecover('Obnoviť zobrazenie nepomohlo'); return; } SYNC.again = false; try { syncNow(); } catch (e) { } toast(f.length ? '↻ Našiel a odstránil som blokátor: ' + f[0] : '↻ Zobrazenie obnovené'); },
   'errs-clear': () => { ERRS.length = 0; try { localStorage.removeItem('iustitia.errs'); } catch (e) { } render(); }
 });
 CH['autorenew'] = el => { try { localStorage.setItem('iustitia.autorenew', el.checked ? 'on' : 'off'); } catch (e) { } DRIVE.lastTry = 0; showPill(); toast(el.checked ? 'Automatické obnovenie zapnuté' : 'Automatické obnovenie vypnuté'); };
+
+
+/* ====================== KALENDÁR 2: mesiac / týždeň / deň / agenda, opakovanie, pripomienky ====================== */
+const PXH = 56, QPX = PXH / 4;                       // výška hodiny v týždennom pohľade; 15 min = 14 px
+const REPEATS = [['', 'Neopakuje sa'], ['daily', 'Každý deň'], ['weekly', 'Každý týždeň'], ['monthly', 'Každý mesiac'], ['yearly', 'Každý rok']];
+const REMINDS = [['', 'Bez pripomienky'], ['0', 'V čase začiatku'], ['10', '10 minút predtým'], ['30', '30 minút predtým'], ['60', '1 hodinu predtým'], ['1440', '1 deň predtým']];
+const hhmm = m => { m = Math.max(0, Math.min(1439, Math.round(m))); return pad(Math.floor(m / 60)) + ':' + pad(m % 60); };
+const dim = (y, m) => new Date(y, m + 1, 0).getDate();
+
+/* dátumy, v ktoré udalosť nastane v intervale <from; to> (obe hranice vrátane) */
+function occDates(e, from, to) {
+  if (!e.date) return [];
+  if (!e.repeat) return e.date >= from && e.date <= to ? [e.date] : [];
+  const until = e.until && e.until < to ? e.until : to, out = [];
+  if (e.date > until) return out;
+  if (e.repeat === 'daily' || e.repeat === 'weekly') {
+    const step = e.repeat === 'daily' ? 1 : 7;
+    for (let n = Math.max(0, Math.ceil(diffDays(from, e.date) / step)), d = addDays(e.date, n * step), g = 0; d <= until && g < 800; n++, g++, d = addDays(e.date, n * step)) out.push(d);
+    return out;
+  }
+  const b = parse(e.date), step = e.repeat === 'yearly' ? 12 : 1, f = parse(from);
+  let i = Math.max(0, Math.floor(((f.getFullYear() - b.getFullYear()) * 12 + f.getMonth() - b.getMonth()) / step) - 1);
+  for (let g = 0; g < 800; i++, g++) {
+    const mo = b.getMonth() + i * step, y = b.getFullYear() + Math.floor(mo / 12), m = ((mo % 12) + 12) % 12, d = ymd(new Date(y, m, Math.min(b.getDate(), dim(y, m))));
+    if (d > until) break; if (d >= from) out.push(d);
+  }
+  return out;
+}
+function occ(from, to) { return S.events.flatMap(e => occDates(e, from, to).map(d => ({ ...e, date: d, base: e.date }))); }
+const evColor = e => (KINDS[e.kind] || KINDS.osobne)[1];
+const evTime = e => e.time ? e.time + (e.end ? '–' + e.end : '') : 'celý deň';
+const evIcons = e => (e.repeat ? ' <span title="Opakuje sa">🔁</span>' : '') + (e.remind !== '' && e.remind != null ? ' <span title="Pripomienka">🔔</span>' : '');
+
+evRow = function (e, showDate) {
+  const k = KINDS[e.kind] || KINDS.osobne, t = today();
+  return `<div class="evrow" style="--c:${k[1]}"><div class="bar"></div><div class="grow"><b>${esc(e.title)}</b>${evIcons(e)}
+  <div class="muted small">${showDate ? `${fmtShort(e.date)} · ${inDays(diffDays(e.date, t))} · ` : ''}${evTime(e)} · ${k[0]}</div>${chip(e.subjectId)}${e.note ? `<div class="small muted">${esc(e.note)}</div>` : ''}</div>
+  <button class="icon" data-act="ev-edit" data-id="${e.id}" title="Upraviť">✎</button></div>`;
+};
+
+/* ---------- formulár udalosti ---------- */
+evForm = function (e, date, time) {
+  const fields = [
+    { name: 'title', label: 'Názov', req: 1, ph: 'napr. Skúška z rímskeho práva' },
+    { name: 'date', label: 'Dátum', type: 'date', req: 1, half: 1 }, { name: 'kind', label: 'Druh', type: 'select', options: Object.entries(KINDS).map(([k, v]) => [k, v[0]]), half: 1 },
+    { name: 'time', label: 'Od (prázdne = celý deň)', type: 'time', half: 1 }, { name: 'end', label: 'Do (nepovinné)', type: 'time', half: 1 },
+    { name: 'repeat', label: 'Opakovanie', type: 'select', options: REPEATS, half: 1 }, { name: 'until', label: 'Opakovať do (nepovinné)', type: 'date', half: 1 },
+    { name: 'remind', label: 'Pripomienka', type: 'select', options: REMINDS, half: 1 }, { name: 'subjectId', label: 'Predmet', type: 'select', options: subjOpts(), half: 1 },
+    { name: 'note', label: 'Poznámka', type: 'textarea' }];
+  const init = e ? { ...e, remind: e.remind == null ? '' : String(e.remind) } : { date, kind: 'termin', time: time || '', end: time ? hhmm(tmin(time) + 60) : '', repeat: '', until: '', remind: '' };
+  openForm(e ? 'Upraviť udalosť' : 'Nová udalosť', fields, init, v => {
+    if (v.time && v.end && v.end <= v.time) { toast('Koniec musí byť po začiatku'); return false; }
+    if (!v.time) v.end = '';
+    if (!v.repeat) v.until = ''; else if (v.until && v.until < v.date) { toast('„Opakovať do“ je pred začiatkom'); return false; }
+    if (e) Object.assign(e, v); else S.events.push({ id: uid(), ...v });
+    if (v.remind !== '' && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+    ui.sel = v.date; save(); render(); remindTick();
+  }, e && (() => { S.events = S.events.filter(x => x !== e); save(); render(); }));
+};
+
+/* ---------- navigácia a zobrazenia ---------- */
+ui.calView = (() => { try { return localStorage.getItem('iustitia.calview') || 'month'; } catch (e) { return 'month'; } })();
+const weekStart = s => addDays(s, -wd(parse(s)));
+function calTitle() {
+  const v = ui.calView, sd = parse(ui.sel);
+  if (v === 'month') return `${MONTHS[ui.cal.m]} ${ui.cal.y}`;
+  if (v === 'week') { const a = weekStart(ui.sel), b = addDays(a, 6), pa = parse(a), pb = parse(b); return `${pa.getDate()}. ${pa.getMonth() + 1}. – ${pb.getDate()}. ${pb.getMonth() + 1}. ${pb.getFullYear()}`; }
+  if (v === 'day') return fmtLong(sd);
+  return 'Agenda · ' + fmtShort(ui.sel) + ' – ' + fmtShort(addDays(ui.sel, 59));
+}
+function calMove(dir) {
+  const v = ui.calView;
+  if (v === 'month') { ui.cal.m += dir; if (ui.cal.m < 0) { ui.cal.m = 11; ui.cal.y--; } if (ui.cal.m > 11) { ui.cal.m = 0; ui.cal.y++; } ui.sel = ymd(new Date(ui.cal.y, ui.cal.m, Math.min(parse(ui.sel).getDate(), dim(ui.cal.y, ui.cal.m)))); }
+  else { ui.sel = addDays(ui.sel, dir * (v === 'week' ? 7 : v === 'day' ? 1 : 30)); const d = parse(ui.sel); ui.cal = { y: d.getFullYear(), m: d.getMonth() }; }
+  render();
+}
+
+function laneItems(items) {
+  items.sort((a, b) => a.s - b.s || b.e - a.e); let cl = [], end = 0;
+  const flush = () => { const ln = []; cl.forEach(it => { let i = ln.findIndex(x => x <= it.s); if (i < 0) { i = ln.length; ln.push(0); } ln[i] = it.e; it.lane = i; }); cl.forEach(it => it.n = ln.length); cl = []; };
+  items.forEach(it => { if (cl.length && it.s >= end) { flush(); end = 0; } cl.push(it); end = Math.max(end, it.e); }); if (cl.length) flush();
+  return items;
+}
+function weekView() {
+  const days = ui.calView === 'day' ? [ui.sel] : Array.from({ length: 7 }, (_, i) => addDays(weekStart(ui.sel), i)), t = today(), nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const evs = occ(days[0], days[days.length - 1]);
+  const head = days.map(d => { const dt = parse(d); return `<div class="wkdh ${d === t ? 'today' : ''} ${d === ui.sel ? 'sel' : ''}" data-act="cal-day" data-date="${d}"><small>${DAYS_S[wd(dt)]}</small><b>${dt.getDate()}</b></div>`; }).join('');
+  const allday = days.map(d => {
+    const it = evs.filter(e => e.date === d && !e.time).map(e => `<div class="wkpill" style="--c:${evColor(e)}" data-act="ev-edit" data-id="${e.id}" title="${esc(e.title)}">${esc(e.title)}</div>`).join('');
+    const tk = S.tasks.filter(x => x.date === d).map(x => `<div class="wkpill task ${x.done ? 'done' : ''}" data-act="task-toggle" data-id="${x.id}" title="Úloha – klikni pre splnenie">${x.done ? '✔' : '☐'} ${esc(x.text)}</div>`).join('');
+    return `<div class="wkad">${it}${tk}</div>`;
+  }).join('');
+  const hours = Array.from({ length: 24 }, (_, h) => `<div class="wkh" style="height:${PXH}px"><span>${h ? pad(h) + ':00' : ''}</span></div>`).join('');
+  const cols = days.map(d => {
+    const items = laneItems(evs.filter(e => e.date === d && e.time).map(e => { const s = tmin(e.time), en = e.end && tmin(e.end) > s ? tmin(e.end) : s + 60; return { ev: e, s, e: en }; }));
+    const blocks = items.map(it => { const o = it.ev, top = it.s * PXH / 60, h = Math.max(24, (it.e - it.s) * PXH / 60 - 2), w = 100 / it.n; return `<div class="wkev" data-act="ev-edit" data-id="${o.id}" data-date="${o.date}" style="top:${top}px;height:${h}px;left:calc(${it.lane * w}% + 2px);width:calc(${w}% - 4px);--c:${evColor(o)}"><b>${esc(o.title)}</b><span>${o.time}${o.end ? '–' + o.end : ''}${o.repeat ? ' 🔁' : ''}${o.remind !== '' && o.remind != null ? ' 🔔' : ''}</span><i class="wkrs" title="Potiahni pre zmenu dĺžky"></i></div>`; }).join('');
+    const les = lessonsFor(curSem(parse(d))).filter(l => l.day === wd(parse(d))).map(l => { const s = subj(l.subjectId), a = tmin(l.start), b = tmin(l.end); return `<div class="wkles" style="top:${a * PXH / 60}px;height:${(b - a) * PXH / 60 - 2}px;--c:${s?.color || '#888'}" title="Rozvrh: ${esc(s?.name || '')} ${l.start}–${l.end}"><b>${esc(s?.name || '?')}</b><span>${l.start}–${l.end}${l.room ? ' · ' + esc(l.room) : ''}</span></div>`; }).join('');
+    return `<div class="wkcol ${d === t ? 'today' : ''}" data-act="wk-slot" data-date="${d}" style="height:${24 * PXH}px">${ui.calLes === false ? '' : les}${blocks}${d === t ? `<div class="wknow" style="top:${nowMin * PXH / 60}px"></div>` : ''}</div>`;
+  }).join('');
+  return `<div class="wkscroll" id="wkscroll"><div class="wkgrid" style="--n:${days.length}">
+    <div class="wkstick"><div class="wkrow"><div class="wkcorner"></div>${head}</div><div class="wkrow ad"><div class="wkcorner small">celý deň</div>${allday}</div></div>
+    <div class="wkrow body"><div class="wkhours">${hours}</div>${cols}</div></div></div>
+    <div class="row small muted" style="margin-top:10px;gap:14px;flex-wrap:wrap"><label class="row" style="gap:6px"><input type="checkbox" style="width:auto" data-change="cal-les" ${ui.calLes === false ? '' : 'checked'}> Zobraziť rozvrh</label><span>Klikni do prázdneho miesta = nová udalosť · potiahni udalosť = presun · potiahni spodný okraj = dĺžka</span></div>`;
+}
+function agendaView() {
+  const t = today(), to = addDays(ui.sel, 59), evs = occ(ui.sel, to), out = [];
+  for (let i = 0; i < 60; i++) {
+    const d = addDays(ui.sel, i), es = evs.filter(e => e.date === d).sort(evSort), ts = S.tasks.filter(x => x.date === d);
+    if (!es.length && !ts.length) continue; const dt = parse(d);
+    out.push(`<div class="agd ${d === t ? 'today' : ''}"><div class="agh"><b>${dt.getDate()}</b><span>${DAYS[wd(dt)]}<small>${MONTHS[dt.getMonth()]}${d === t ? ' · dnes' : ' · ' + inDays(diffDays(d, t))}</small></span></div><div class="agb">${es.map(e => evRow(e)).join('')}${ts.length ? `<ul class="list">${ts.map(taskRow).join('')}</ul>` : ''}</div></div>`);
+  }
+  return out.join('') || '<div class="empty"><b>🌴</b>V najbližších 60 dňoch nemáš nič naplánované.</div>';
+}
+function monthView() {
+  const { y, m } = ui.cal, first = new Date(y, m, 1), start = new Date(y, m, 1 - wd(first)), t = today(), s0 = ymd(start), evs = occ(s0, addDays(s0, 41));
+  let cells = '';
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i); const k = ymd(d), es = evs.filter(e => e.date === k).sort(evSort), tk = S.tasks.filter(x => x.date === k && !x.done).length;
+    cells += `<div class="cell ${d.getMonth() !== m ? 'out' : ''} ${k === t ? 'today' : ''} ${k === ui.sel ? 'sel' : ''}" data-act="cal-sel" data-date="${k}"><div class="dn">${d.getDate()}</div>
+    ${es.slice(0, 3).map(e => `<div class="ev" style="--c:${evColor(e)}">${e.time ? e.time + ' ' : ''}${esc(e.title)}</div>`).join('')}${es.length > 3 ? `<div class="more">+${es.length - 3} ďalšie</div>` : ''}${tk ? `<div class="tdot">✓ ${tk} ${pl(tk, ['úloha', 'úlohy', 'úloh'])}</div>` : ''}</div>`;
+  }
+  return `<div class="calgrid">${DAYS_S.map(d => `<div class="dow">${d}</div>`).join('')}${cells}</div>`;
+}
+function dayPanel() {
+  const sd = parse(ui.sel), les = lessonsFor(curSem(sd)).filter(l => l.day === wd(sd)).sort((a, b) => tmin(a.start) - tmin(b.start)), tks = S.tasks.filter(x => x.date === ui.sel);
+  return `<section class="card"><h2>${fmtLong(sd)}</h2>
+  <div class="sec-t">Udalosti</div>${eventsOn(ui.sel).map(e => evRow(e)).join('') || '<div class="muted small">Žiadne udalosti.</div>'}
+  <div class="sec-t">Úlohy s termínom</div>${tks.length ? `<ul class="list">${tks.map(taskRow).join('')}</ul>` : '<div class="muted small">Žiadne úlohy.</div>'}
+  <div class="sec-t">Rozvrh (${DAYS[wd(sd)].toLowerCase()})</div>${les.length ? les.map(l => { const s = subj(l.subjectId); return `<div class="les" style="--c:${s?.color || '#888'}"><div class="tm" style="width:86px">${l.start}–${l.end}</div><div class="bar"></div><div><b>${esc(s?.name || '?')}</b><div class="muted small">${esc(l.kind)}${l.room ? ' · ' + esc(l.room) : ''}</div></div></div>`; }).join('') : '<div class="muted small">V tento deň nemáš hodiny.</div>'}</section>`;
+}
+vCal = function () {
+  const v = ui.calView, VIEWSL = [['month', 'Mesiac'], ['week', 'Týždeň'], ['day', 'Deň'], ['agenda', 'Agenda']];
+  const body = v === 'month' ? monthView() : v === 'agenda' ? agendaView() : weekView();
+  return `<header class="page-h"><div><p class="eyebrow">Plánovanie</p><h1>Kalendár</h1></div><button class="btn primary" data-act="ev-add" data-date="${ui.sel}">＋ Nová udalosť</button></header>
+  <div class="calwrap ${v === 'month' ? '' : 'one'}"><section class="card calcard">
+    <div class="calbar"><div class="calnav"><button class="btn sm" data-act="cal-prev" title="Späť">‹</button><button class="btn sm" data-act="cal-today">Dnes</button><button class="btn sm" data-act="cal-next" title="Ďalej">›</button></div>
+    <h2 class="caltitle">${calTitle()}</h2>
+    <div class="seg" role="tablist">${VIEWSL.map(([k, l]) => `<button class="${v === k ? 'on' : ''}" data-act="cal-view" data-k="${k}">${l}</button>`).join('')}</div></div>
+    ${v === 'month' ? `<div class="row wrap small muted" style="justify-content:center;margin-bottom:8px">${Object.values(KINDS).map(k => `<span class="chip" style="--c:${k[1]}">${k[0]}</span>`).join('')}</div>` : ''}
+    ${body}</section>${v === 'month' ? dayPanel() : ''}</div>`;
+};
+VIEWS.kalendar[2] = vCal;
+
+Object.assign(A, {
+  'cal-prev': () => calMove(-1), 'cal-next': () => calMove(1),
+  'cal-today': () => { const n = new Date(); ui.cal = { y: n.getFullYear(), m: n.getMonth() }; ui.sel = today(); if (ui.calView === 'week' || ui.calView === 'day') ui.wkTop = undefined; render(); },
+  'cal-view': el => { ui.calView = el.dataset.k; try { localStorage.setItem('iustitia.calview', ui.calView); } catch (e) { } const d = parse(ui.sel); ui.cal = { y: d.getFullYear(), m: d.getMonth() }; ui.wkTop = undefined; render(); },
+  'cal-day': el => { ui.sel = el.dataset.date; ui.calView = 'day'; ui.wkTop = undefined; render(); },
+  'wk-slot': (el, e) => {
+    if (window.__calNoClick) return; const r = el.getBoundingClientRect(), min = Math.floor((e.clientY - r.top) / PXH * 2) * 30;
+    evForm(null, el.dataset.date, hhmm(Math.min(min, 23 * 60 + 30)));
+  }
+});
+CH['cal-les'] = el => { ui.calLes = el.checked; render(); };
+
+/* posun a zmena dĺžky udalosti ťahaním (myš/pero); na dotyku len zmena dĺžky úchytkou */
+let CALDRAG = null;
+document.addEventListener('pointerdown', e => {
+  const ev = e.target.closest?.('.wkev'); if (!ev || e.button > 0) return;
+  const rs = !!e.target.closest('.wkrs'); if (!rs && e.pointerType === 'touch') return;
+  const o = S.events.find(x => x.id === ev.dataset.id); if (!o || !o.time) return;
+  CALDRAG = { ev, o, rs, x0: e.clientX, y0: e.clientY, h0: ev.offsetHeight, date0: ev.dataset.date, moved: false };
+  if (rs) e.preventDefault();
+});
+document.addEventListener('pointermove', e => {
+  const d = CALDRAG; if (!d) return; const dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+  if (!d.moved && Math.hypot(dx, dy) < 5) return; d.moved = true; d.ev.classList.add('drag');
+  const q = Math.round(dy / QPX) * QPX;
+  if (d.rs) d.ev.style.height = Math.max(QPX * 2 - 2, d.h0 + q) + 'px'; else { const top0 = d.ev.offsetTop; d.ev.style.transform = `translate(${dx}px,${Math.max(-top0, q)}px)`; }
+}, { passive: true });
+document.addEventListener('pointerup', e => {
+  const d = CALDRAG; CALDRAG = null; if (!d) return; d.ev.classList.remove('drag'); if (!d.moved) return;
+  window.__calNoClick = true; setTimeout(() => { window.__calNoClick = false; }, 80);
+  const o = d.o, dyq = Math.round((e.clientY - d.y0) / QPX), s = tmin(o.time), dur = o.end && tmin(o.end) > s ? tmin(o.end) - s : 60;
+  if (d.rs) { o.end = hhmm(Math.min(1439, s + Math.max(15, dur + dyq * 15))); }
+  else {
+    const ns = Math.max(0, Math.min(1439 - 15, s + dyq * 15)); o.time = hhmm(ns); if (o.end) o.end = hhmm(Math.min(1439, ns + dur));
+    const col = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.classList?.contains('wkcol')); if (col) { const dd = diffDays(col.dataset.date, d.date0); if (dd) o.date = addDays(o.date, dd); }
+  }
+  save(); render();
+});
+document.addEventListener('click', e => { if (window.__calNoClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+document.addEventListener('scroll', e => { if (e.target?.id === 'wkscroll') ui.wkTop = e.target.scrollTop; }, true);
+const renderCal0 = render;
+render = function () {
+  renderCal0();
+  if (route === 'kalendar' && (ui.calView === 'week' || ui.calView === 'day')) { const sc = $('#wkscroll'); if (sc) sc.scrollTop = ui.wkTop != null ? ui.wkTop : Math.max(7, new Date().getHours() - 1) * PXH; }
+};
+
+/* profilovka v hlavičke každej stránky (hlavne mobil, kde nie je bočný panel) */
+const renderAv0 = render;
+render = function () {
+  renderAv0();
+  document.body.dataset.route = route;
+  try {
+    const h = document.querySelector('#main .page-h, main .page-h');
+    if (h && !h.querySelector('.hdr-av') && !document.querySelector('.hero')) {
+      const a = document.createElement('a'); a.href = '#nastavenia'; a.className = 'hdr-av'; a.title = S.settings.name || 'Profil'; a.innerHTML = avatarHtml('mid');
+      h.appendChild(a);
+    }
+  } catch (e) { logErr('hdr-av', e); }
+};
+
+const setRouteAttr = () => { document.body.dataset.route = location.hash.slice(1) || 'prehlad'; };
+window.addEventListener('hashchange', setRouteAttr); setRouteAttr();
+
+/* ---------- pripomienky ---------- */
+const FIRED = (() => { try { return JSON.parse(localStorage.getItem('iustitia.fired')) || {}; } catch (e) { return {}; } })();
+function remindTick() {
+  try {
+    const now = Date.now(), t = today(); let ch = false;
+    occ(addDays(t, -1), addDays(t, 2)).forEach(o => {
+      if (o.remind === '' || o.remind == null) return;
+      const [h, mi] = (o.time || '08:00').split(':').map(Number), st = parse(o.date); st.setHours(h, mi, 0, 0);
+      const fireAt = st.getTime() - (+o.remind) * 60000, key = o.id + '|' + o.date;
+      if (now < fireAt || FIRED[key]) return;
+      FIRED[key] = now; ch = true;
+      if (now - fireAt > 6 * 3600 * 1000) return;                      // už dávno prešlo – len si to zapamätaj, neupozorňuj
+      const when = o.time ? (+o.remind ? `o ${+o.remind >= 60 ? (+o.remind / 60) + ' h' : o.remind + ' min'}` : 'teraz') : 'dnes';
+      const body = `${o.time ? o.time + ' · ' : ''}${(KINDS[o.kind] || KINDS.osobne)[0]}${o.note ? ' · ' + o.note : ''}`;
+      toast(`🔔 ${o.title} – ${when}`);
+      try { if ('Notification' in window && Notification.permission === 'granted') { const n = new Notification('📅 ' + o.title + ' (' + when + ')', { body, tag: key }); n.onclick = () => { window.focus(); location.hash = 'kalendar'; }; } } catch (e) { }
+    });
+    for (const k of Object.keys(FIRED)) if (now - FIRED[k] > 4 * 864e5) { delete FIRED[k]; ch = true; }
+    if (ch) localStorage.setItem('iustitia.fired', JSON.stringify(FIRED));
+  } catch (e) { logErr('pripomienky', e); }
+}
+setInterval(remindTick, 30000); setTimeout(remindTick, 4000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') remindTick(); });
+
+/* rozvrh: klik do prázdneho miesta = nová hodina */
+A['tt-slot'] = (el, e) => {
+  const r = el.getBoundingClientRect(), px = +el.dataset.px, s0 = +el.dataset.s0, min = s0 + Math.floor((e.clientY - r.top) / px / 30) * 30;
+  lessonForm(null, { day: +el.dataset.day, start: hhmm(min), end: hhmm(min + 90) });
+};
+/* profilová fotka: výber, zmenšenie na 256 px a uloženie do nastavení */
+Object.assign(A, {
+  'avatar-pick': () => $('#avfile').click(),
+  'avatar-del': () => { delete S.settings.avatar; save(); render(); toast('Fotka odstránená'); }
+});
+CH['avatar-file'] = async el => {
+  const f = el.files[0]; el.value = ''; if (!f) return;
+  if (!f.type.startsWith('image/')) return toast('Vyber obrázok (JPG, PNG…)');
+  try { S.settings.avatar = await avatarResize(f); save(); render(); toast('✅ Profilová fotka nastavená'); } catch (e) { toast('⚠️ ' + e.message); }
+};
