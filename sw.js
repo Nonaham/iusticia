@@ -1,5 +1,5 @@
 ﻿// Offline režim: stránka sa po prvom otvorení uloží do zariadenia. Pri pripojení sa vždy skúsi načítať čerstvá verzia.
-const V = 'iustitia-v3';
+const V = 'iustitia-v4';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'manifest.webmanifest', 'ikona.png', 'ikona-192.png', 'ikona-512.png', 'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/mammoth.browser.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => Promise.all(FILES.map(f => c.add(f).catch(() => { })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

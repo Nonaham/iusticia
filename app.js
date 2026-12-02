@@ -57,7 +57,7 @@ function toast(msg) {
 
 /* ---------- stav ---------- */
 const blank = () => ({
-  subjects: [], tasks: [], events: [], lessons: [], habits: [], cards: [], notes: [], sessions: [], folders: [],
+  subjects: [], tasks: [], events: [], lessons: [], habits: [], cards: [], notes: [], sessions: [], folders: [], claims: [], tcases: [],
   settings: { theme: 'auto', name: '', workMin: 25, breakMin: 5, aiProvider: 'gemini', geminiModel: 'gemini-2.5-flash' }
 });
 const SEED = [['Rímske právo', 6, '#c0392b'], ['Ústavné právo', 5, '#2e6fdb'], ['Teória práva', 5, '#1f9d73'], ['Dejiny štátu a práva', 4, '#b8860b'], ['Občianske právo hmotné', 6, '#8e44ad'], ['Trestné právo hmotné', 5, '#d35400']];
@@ -72,7 +72,7 @@ function load() {
 }
 let S = load();
 /* značky zmien: každá položka si pamätá čas poslednej úpravy (_m) a zmazané položky sa zapíšu do S.del – vďaka tomu sa synchronizácia vie správne zlúčiť po položkách */
-const SCOLL = ['subjects', 'tasks', 'events', 'lessons', 'habits', 'cards', 'notes', 'sessions', 'folders'];
+const SCOLL = ['subjects', 'tasks', 'events', 'lessons', 'habits', 'cards', 'notes', 'sessions', 'folders', 'claims', 'tcases'];
 const SNAP = {};
 const jsonNoM = x => JSON.stringify(x, (k, v) => k === '_m' ? undefined : v);
 function snapReset() { SCOLL.forEach(k => { SNAP[k] = new Map((S[k] || []).map(x => [x.id, jsonNoM(x)])); }); }
@@ -694,7 +694,7 @@ const LINKS = [
   ['Slovenská advokátska komora', 'https://www.sak.sk', 'Advokácia, koncipienti'], ['Kataster nehnuteľností (ÚGKK SR)', 'https://www.skgeodesy.sk', 'Katastrálny portál, geodézia a kartografia']
 ];
 function vTools() {
-  return `<header class="page-h"><div><p class="eyebrow">Pomôcky</p><h1>Zdroje a nástroje</h1></div></header>
+  return `<header class="page-h"><div><p class="eyebrow">Pomôcky</p><h1>Zdroje a nástroje</h1></div></header>${lateCard()}${trCard()}
   <div class="grid2"><section class="card"><h2>⏳ Kalkulačka lehôt</h2><p class="muted small">Orientačný výpočet konca lehoty. Ak koniec lehoty pripadne na sobotu, nedeľu alebo sviatok, posúva sa na najbližší pracovný deň. Vždy si over aj znenie konkrétneho predpisu.</p>
   <form data-form="calc" class="fgrid"><label class="fld"><span>Začiatok (deň udalosti)</span><input type="date" name="from" value="${today()}" required></label>
   <label class="fld half"><span>Dĺžka lehoty</span><input type="number" name="n" min="1" value="15" required></label>
@@ -2200,3 +2200,271 @@ CH['avatar-file'] = async el => {
   if (!f.type.startsWith('image/')) return toast('Vyber obrázok (JPG, PNG…)');
   try { S.settings.avatar = await avatarResize(f); save(); render(); toast('✅ Profilová fotka nastavená'); } catch (e) { toast('⚠️ ' + e.message); }
 };
+
+/* ====================== ÚROKY Z OMEŠKANIA ====================== */
+/* Základná sadzba ECB (hlavné refinančné operácie, pevná sadzba) – vstavaná tabuľka [platná od, % p.a.]; appka si ju sama aktualizuje z dátového portálu ECB. */
+const ECB0 = [['2008-07-09', 4.25], ['2008-10-15', 3.75], ['2008-11-12', 3.25], ['2008-12-10', 2.5], ['2009-01-21', 2], ['2009-03-11', 1.5], ['2009-04-08', 1.25], ['2009-05-13', 1], ['2011-04-13', 1.25], ['2011-07-13', 1.5], ['2011-11-09', 1.25], ['2011-12-14', 1], ['2012-07-11', 0.75], ['2013-05-08', 0.5], ['2013-11-13', 0.25], ['2014-06-11', 0.15], ['2014-09-10', 0.05], ['2016-03-16', 0], ['2022-07-27', 0.5], ['2022-09-14', 1.25], ['2022-11-02', 2], ['2022-12-21', 2.5], ['2023-02-08', 3], ['2023-03-22', 3.5], ['2023-05-10', 3.75], ['2023-06-21', 4], ['2023-08-02', 4.25], ['2023-09-20', 4.5], ['2024-06-12', 4.25], ['2024-09-18', 3.65], ['2024-10-23', 3.4], ['2024-12-18', 3.15], ['2025-02-05', 2.9], ['2025-03-12', 2.65], ['2025-04-23', 2.4], ['2025-06-11', 2.15]];
+const ECBKEY = 'iustitia.ecb';
+let ECB = { rows: ECB0, at: 0, src: 'vstavaná tabuľka' };
+try { const c = JSON.parse(localStorage.getItem(ECBKEY)); if (c && Array.isArray(c.rows) && c.rows.length > 10) ECB = c; } catch (e) { }
+const ecbAt = d => { let r = null; for (const x of ECB.rows) { if (x[0] <= d) r = x; else break; } return r; };
+async function ecbRefresh(force) {
+  try {
+    if (!force && ECB.at && Date.now() - ECB.at < 3 * 864e5) return;
+    if (ecbRefresh.busy || navigator.onLine === false) return; ecbRefresh.busy = true;
+    const r = await fetch('https://data-api.ecb.europa.eu/service/data/FM/B.U2.EUR.4F.KR.MRR_FR.LEV?format=csvdata&startPeriod=2008-01-01&detail=dataonly', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('ECB ' + r.status);
+    const lines = (await r.text()).trim().split(/\r?\n/), h = lines[0].split(','), it = h.indexOf('TIME_PERIOD'), iv = h.indexOf('OBS_VALUE');
+    const rows = lines.slice(1).map(l => l.split(',')).map(c => [c[it], parseFloat(c[iv])]).filter(x => /^\d{4}-\d\d-\d\d$/.test(x[0]) && isFinite(x[1])).sort((a, b) => a[0] < b[0] ? -1 : 1);
+    if (rows.length < 10) throw new Error('málo údajov');
+    ECB = { rows, at: Date.now(), src: 'ECB (automaticky)' }; localStorage.setItem(ECBKEY, JSON.stringify(ECB));
+    if (force) toast('Sadzba ECB aktualizovaná'); if (route === 'zdroje' && !document.activeElement?.dataset?.lc) render(); else lcUpd();
+  } catch (e) { if (force) toast('Sadzbu ECB sa nepodarilo stiahnuť – používam uloženú tabuľku'); logErr('ecb', e); }
+  finally { ecbRefresh.busy = false; }
+}
+const LCKEY = 'iustitia.lcdraft';
+const lcBlank = () => ({ id: '', title: '', regime: 'oz', principal: '', due: '', end: '', rateMode: 'ecb', rate: '', premium: '9', interestFirst: true, partials: [] });
+ui.lc = (() => { try { return Object.assign(lcBlank(), JSON.parse(localStorage.getItem(LCKEY)) || {}); } catch (e) { return lcBlank(); } })();
+const lcSaveDraft = () => { try { localStorage.setItem(LCKEY, JSON.stringify(ui.lc)); } catch (e) { } };
+const num = v => { const n = parseFloat(String(v ?? '').replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
+const eur = n => (Math.round(n * 100) / 100).toLocaleString('sk-SK', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const pct = n => n.toLocaleString('sk-SK', { maximumFractionDigits: 2 }) + ' %';
+const LCREG = { oz: ['Občianskoprávny vzťah (OZ)', 3], obz: ['Obchodný záväzkový vzťah (ObchZ)', 4], iny: ['Iný / zmluvná sadzba', 0] };
+
+function lcCalc(c) {
+  const P0 = num(c.principal), due = c.due, end = c.end || today();
+  if (!(P0 > 0)) return { err: 'Zadaj výšku dlhu (istinu).' };
+  if (!due) return { err: 'Zadaj dátum splatnosti.' };
+  if (end <= due) return { err: 'Dátum výpočtu musí byť neskôr ako splatnosť – omeškanie ešte nenastalo.' };
+  let annual, ecb = null, prem = 0;
+  if (c.rateMode === 'fixed') { annual = num(c.rate); if (!(annual >= 0)) return { err: 'Zadaj ročnú sadzbu úroku v %.' }; }
+  else {
+    prem = num(c.premium); if (!isFinite(prem)) prem = 9;
+    ecb = ecbAt(addDays(due, 1)); if (!ecb) return { err: 'Pre dátum pred 2008 nemám sadzbu ECB – zadaj vlastnú ročnú sadzbu.' };
+    annual = ecb[1] + prem;
+  }
+  const parts = (c.partials || []).map(p => ({ d: p.d, a: num(p.a) })).filter(p => p.d && p.a > 0 && p.d <= end).sort((a, b) => a.d < b.d ? -1 : 1);
+  let P = P0, I = 0, cur = due, rows = [], paid = 0, over = 0, totalAcc = 0;
+  const seg = to => { const days = diffDays(to, cur); if (days <= 0) return; const acc = P * annual / 100 * days / 365; I += acc; totalAcc += acc; rows.push({ t: 'seg', from: addDays(cur, 1), to, days, P, acc }); cur = to; };
+  const pay = (d, a) => {
+    paid += a; let left = a, toI = 0, toP = 0;
+    if (c.interestFirst) { toI = Math.min(left, I); I -= toI; left -= toI; toP = Math.min(left, P); P -= toP; left -= toP; }
+    else { toP = Math.min(left, P); P -= toP; left -= toP; toI = Math.min(left, I); I -= toI; left -= toI; }
+    over += left; rows.push({ t: 'pay', d, a, toI, toP, left });
+  };
+  for (const p of parts) { if (p.d <= due) { const x = Math.min(p.a, P); P -= x; paid += p.a; rows.push({ t: 'pay', d: p.d, a: p.a, toI: 0, toP: x, left: p.a - x }); continue; } seg(p.d); pay(p.d, p.a); }
+  seg(end);
+  const perDay = P * annual / 100 / 365;
+  return { P0, due, end, annual, ecb, prem, rows, interest: I, totalAcc, principal: P, total: I + P, perDay, paid, over, days: diffDays(end, due), prescr: LCREG[c.regime][1] ? ymd(new Date(parse(due).getFullYear() + LCREG[c.regime][1], parse(due).getMonth(), parse(due).getDate())) : '' };
+}
+function lcText(c, r) {
+  const L = [`Výpočet úrokov z omeškania${c.title ? ' – ' + c.title : ''}`, `Istina: ${eur(r.P0)}`, `Splatnosť: ${fmtDate(r.due)} · výpočet ku dňu: ${fmtDate(r.end)} (${r.days} dní omeškania)`,
+    r.ecb ? `Sadzba: základná sadzba ECB ${pct(r.ecb[1])} (platná k 1. dňu omeškania ${fmtDate(addDays(r.due, 1))}) + ${r.prem} p. b. = ${pct(r.annual)} p. a.` : `Sadzba: ${pct(r.annual)} p. a.`, ''];
+  r.rows.forEach(x => L.push(x.t === 'seg' ? `${fmtDate(x.from)} – ${fmtDate(x.to)}: ${x.days} dní z ${eur(x.P)} = ${eur(x.acc)}` : `${fmtDate(x.d)}: úhrada ${eur(x.a)} (na úroky ${eur(x.toI)}, na istinu ${eur(x.toP)})`));
+  L.push('', `Úrok z omeškania spolu: ${eur(r.interest)}`, `Zostáva istina: ${eur(r.principal)}`, `Celkom na úhradu: ${eur(r.total)}`, `Úrok za každý ďalší deň: ${eur(r.perDay)}`);
+  return L.join('\n');
+}
+function lcResHtml() {
+  const c = ui.lc, r = lcCalc(c);
+  if (r.err) return `<div class="res lc-hint">${esc(r.err)}</div>`;
+  const rate = r.ecb ? `ECB <b>${pct(r.ecb[1])}</b> (k ${fmtDate(addDays(r.due, 1))}) + <b>${r.prem} p. b.</b> = <b>${pct(r.annual)}</b> ročne` : `<b>${pct(r.annual)}</b> ročne`;
+  const rows = r.rows.map(x => x.t === 'seg' ? `<div class="lc-r"><span>${fmtDate(x.from)} – ${fmtDate(x.to)}</span><span>${x.days} dní</span><span>${eur(x.P)}</span><b>${eur(x.acc)}</b></div>`
+    : `<div class="lc-r pay"><span>${fmtDate(x.d)} · úhrada ${eur(x.a)}</span><span class="muted small" style="grid-column:span 2">na úroky ${eur(x.toI)} · na istinu ${eur(x.toP)}${x.left > 0.004 ? ' · preplatok ' + eur(x.left) : ''}</span><span></span></div>`).join('');
+  return `<div class="lc-sum"><div><small>Úrok z omeškania</small><b>${eur(r.interest)}</b></div><div><small>Istina zostáva</small><b>${eur(r.principal)}</b></div><div class="tot"><small>Celkom na úhradu</small><b>${eur(r.total)}</b></div></div>
+  <p class="muted small" style="margin:10px 2px">Sadzba: ${rate} · omeškanie <b>${r.days}</b> dní · ďalej pribúda <b>${eur(r.perDay)}</b> denne${r.ecb ? ` · zdroj ECB: ${esc(ECB.src)}` : ''}</p>
+  <details class="lc-det"><summary>Rozpis výpočtu</summary><div class="lc-tab"><div class="lc-r hd"><span>Obdobie</span><span>Dni</span><span>Istina</span><span>Úrok</span></div>${rows}</div></details>
+  <div class="row wrap" style="margin-top:10px"><button type="button" class="btn sm" data-act="lc-copy">📋 Kopírovať výpočet</button><button type="button" class="btn sm" data-act="lc-save">💾 Uložiť prípad</button>${r.prescr ? `<button type="button" class="btn sm" data-act="lc-prescr" data-date="${r.prescr}">📅 Premlčanie ${fmtDate(r.prescr)} do kalendára</button>` : ''}</div>`;
+}
+function lcPartialsHtml() {
+  return (ui.lc.partials || []).map((p, i) => `<div class="lc-pr"><input type="date" data-lc="p:${i}:d" value="${esc(p.d)}"><input type="text" inputmode="decimal" placeholder="Suma €" data-lc="p:${i}:a" value="${esc(p.a)}"><button type="button" class="icon" data-act="lc-pdel" data-i="${i}" title="Odstrániť">✕</button></div>`).join('');
+}
+function lcCases() {
+  if (!S.claims.length) return '';
+  let sum = 0;
+  const items = S.claims.slice().sort((a, b) => (b._m || 0) - (a._m || 0)).map(k => {
+    const r = lcCalc({ ...k, end: '' });
+    if (!r.err) sum += r.total;
+    return `<div class="lc-case"><div><b>${esc(k.title || 'Prípad bez názvu')}</b><div class="muted small">${eur(num(k.principal) || 0)} · splatné ${k.due ? fmtDate(k.due) : '—'}${r.err ? '' : ` · dnes spolu <b>${eur(r.total)}</b> (úrok ${eur(r.interest)})`}</div></div><div class="row"><button type="button" class="btn sm" data-act="lc-load" data-id="${k.id}">Otvoriť</button><button type="button" class="icon" data-act="lc-del" data-id="${k.id}" title="Zmazať">🗑</button></div></div>`;
+  }).join('');
+  return `<h3 style="margin:18px 0 8px">Uložené prípady <span class="muted small">· spolu dnes ${eur(sum)}</span></h3><div class="lc-cases">${items}</div>`;
+}
+function lateCard() {
+  const c = ui.lc, ecbTxt = ECB.at ? `ECB ${new Date(ECB.at).toLocaleDateString('sk-SK')} (automaticky)` : 'vstavaná tabuľka (čaká na aktualizáciu)';
+  const last = ECB.rows[ECB.rows.length - 1];
+  return `<section class="card lc" id="lc"><div class="ch"><h2>💶 Výpočet úrokov z omeškania</h2><button type="button" class="btn sm ghost" data-act="lc-new">Nový výpočet</button></div>
+  <p class="muted small">Úrok z omeškania sa počíta zo splatnej istiny jednoducho (bez úroku z úroku), podľa skutočného počtu dní/365. Sadzba = základná sadzba ECB k 1. dňu omeškania + príplatok (9 p. b.). Aktuálna sadzba ECB: <b>${pct(last[1])}</b> od ${fmtDate(last[0])} · zdroj: ${ecbTxt} <button type="button" class="linkbtn" data-act="lc-ecb">↻ aktualizovať</button></p>
+  <div class="lc-grid"><div class="lc-form"><div class="fgrid">
+  <label class="fld"><span>Názov prípadu (nepovinné)</span><input data-lc="title" value="${esc(c.title)}" placeholder="napr. Faktúra č. 2024/015"></label>
+  <label class="fld half"><span>Dlh (istina) v €</span><input type="text" inputmode="decimal" data-lc="principal" value="${esc(c.principal)}" placeholder="1 000,00"></label>
+  <label class="fld half"><span>Splatnosť (posledný deň lehoty)</span><input type="date" data-lc="due" value="${esc(c.due)}"></label>
+  <label class="fld half"><span>Počítať do dňa</span><span class="lc-endrow"><input type="date" data-lc="end" value="${esc(c.end)}"><button type="button" class="btn sm" data-act="lc-today" title="Vždy dnešný deň">dnes</button></span></label>
+  <label class="fld half"><span>Typ vzťahu</span><select data-lc="regime">${Object.entries(LCREG).map(([k, v]) => `<option value="${k}" ${c.regime === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
+  <label class="fld half"><span>Sadzba</span><select data-lc="rateMode"><option value="ecb" ${c.rateMode === 'ecb' ? 'selected' : ''}>ECB + príplatok (zákonná)</option><option value="fixed" ${c.rateMode === 'fixed' ? 'selected' : ''}>Vlastná / zmluvná sadzba</option></select></label>
+  <label class="fld half" ${c.rateMode === 'ecb' ? '' : 'hidden'} data-lcshow="ecb"><span>Príplatok k ECB (p. b.)</span><input type="text" inputmode="decimal" data-lc="premium" value="${esc(c.premium)}"></label>
+  <label class="fld half" ${c.rateMode === 'fixed' ? '' : 'hidden'} data-lcshow="fixed"><span>Sadzba % ročne</span><input type="text" inputmode="decimal" data-lc="rate" value="${esc(c.rate)}" placeholder="napr. 12"></label>
+  <label class="fld"><span>Čiastočné úhrady</span><div id="lcparts">${lcPartialsHtml()}</div><button type="button" class="btn sm" data-act="lc-padd" style="align-self:flex-start">＋ Pridať úhradu</button>
+  <label class="lc-chk"><input type="checkbox" data-lc="interestFirst" ${c.interestFirst ? 'checked' : ''}> Úhrady sa započítavajú najprv na úroky, potom na istinu</label></label>
+  </div></div><div class="lc-out"><div id="lcres">${lcResHtml()}</div></div></div>${lcCases()}
+  <p class="muted small" style="margin-top:14px">Orientačný výpočet – nenahrádza právne posúdenie. Skontroluj aktuálne znenie predpisov (Slov-Lex), prípadné zmluvné dojednania a trovy.</p></section>`;
+}
+function lcUpd() { const el = $('#lcres'); if (el) el.innerHTML = lcResHtml() }
+function lcFromEl(el) {
+  const k = el.dataset.lc, c = ui.lc;
+  if (k.startsWith('p:')) { const [, i, f] = k.split(':'); if (c.partials[+i]) c.partials[+i][f] = el.value; }
+  else c[k] = el.type === 'checkbox' ? el.checked : el.value;
+  if (k === 'rateMode') { document.querySelectorAll('[data-lcshow]').forEach(x => { x.hidden = x.dataset.lcshow !== c.rateMode; }); }
+  lcSaveDraft(); lcUpd();
+}
+document.addEventListener('input', e => { if (e.target.dataset?.lc && e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') lcFromEl(e.target); });
+document.addEventListener('change', e => { if (e.target.dataset?.lc) lcFromEl(e.target); });
+Object.assign(A, {
+  'lc-today': () => { ui.lc.end = ''; lcSaveDraft(); render(); },
+  'lc-padd': () => { ui.lc.partials.push({ d: today(), a: '' }); lcSaveDraft(); render(); },
+  'lc-pdel': el => { ui.lc.partials.splice(+el.dataset.i, 1); lcSaveDraft(); render(); },
+  'lc-new': () => { ui.lc = lcBlank(); lcSaveDraft(); render(); },
+  'lc-ecb': () => ecbRefresh(true),
+  'lc-copy': async () => { const r = lcCalc(ui.lc); if (r.err) return toast(r.err); try { await navigator.clipboard.writeText(lcText(ui.lc, r)); toast('Výpočet skopírovaný do schránky'); } catch (e) { toast('Kopírovanie sa nepodarilo'); } },
+  'lc-save': () => {
+    const c = ui.lc; if (!(num(c.principal) > 0) || !c.due) return toast('Najprv zadaj dlh a splatnosť.');
+    const rec = JSON.parse(JSON.stringify(c)); rec.end = ''; rec.title = (rec.title || '').trim() || `Dlh ${eur(num(c.principal))} / ${fmtDate(c.due)}`;
+    const ex = c.id && S.claims.find(x => x.id === c.id);
+    if (ex) Object.assign(ex, rec); else { rec.id = uid(); S.claims.push(rec); c.id = rec.id; c.title = rec.title; }
+    lcSaveDraft(); save(); render(); toast('Prípad uložený – úroky sa v ňom prepočítavajú automaticky každý deň');
+  },
+  'lc-load': el => { const k = S.claims.find(x => x.id === el.dataset.id); if (!k) return; ui.lc = Object.assign(lcBlank(), JSON.parse(JSON.stringify(k))); lcSaveDraft(); render(); document.getElementById('lc')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+  'lc-del': el => { if (!confirm('Zmazať tento uložený prípad?')) return; const id = el.dataset.id; S.claims = S.claims.filter(x => x.id !== id); if (ui.lc.id === id) ui.lc.id = ''; save(); render(); },
+  'lc-prescr': el => evForm(null, el.dataset.date)
+});
+const renderLc0 = render;
+render = function () { renderLc0(); if (route === 'zdroje') ecbRefresh(false); };
+
+
+/* ====================== TROVY PRÁVNEHO ZASTÚPENIA (advokátska tarifa) ======================
+   Podľa vyhlášky MS SR č. 655/2004 Z. z. o odmenách a náhradách advokátov – znenie účinné od 1. 1. 2024 (zmeny po tomto dátume nemusia byť zahrnuté).
+   Výpočtový základ: priemerná mesačná mzda v hospodárstve SR za 1. polrok predchádzajúceho roka (v trestných a priestupkových veciach o 3 roky staršia). */
+const TRKEY = 'iustitia.trdraft';
+const TRK = {
+  tab: ['Peňažná hodnota sporu (tabuľka § 10)', 'tab'], n13: ['Hodnotu nemožno vyjadriť v peniazoch / spotrebiteľ / bývanie – 1/13 VZ (§ 11 ods. 1)', 1 / 13],
+  us: ['Ústavný súd, hodnotu nemožno vyjadriť v peniazoch – 1/4 VZ (§ 11 ods. 3)', 1 / 4], ssp: ['Správne súdnictvo (SSP) – 1/6 VZ (§ 11 ods. 4)', 1 / 6],
+  soc: ['Sociálne poistenie / sociálne služby (SSP) – 1/13 VZ (§ 11 ods. 4)', 1 / 13],
+  t24: ['Trestné – neverejné zasadnutie 1. stupňa – 1/24 VZ (§ 12 ods. 1)', 1 / 24], t12: ['Trestné – trest do 5 rokov – 1/12 VZ (§ 12 ods. 3 a)', 1 / 12],
+  t8: ['Trestné – trest nad 5 do 10 rokov – 1/8 VZ (§ 12 ods. 3 b)', 1 / 8], t6: ['Trestné – trest nad 10 rokov / výnimočný – 1/6 VZ (§ 12 ods. 3 c)', 1 / 6], pr: ['Priestupkové konanie – 1/24 VZ (§ 12 ods. 2)', 1 / 24]
+};
+const TRCRIM = k => /^(t24|t12|t8|t6|pr)$/.test(k);
+const TRACT_CIV = [['prev', 'Prevzatie a príprava zastúpenia (vrátane prvej porady)', 1], ['pod', 'Písomné podanie (žaloba, návrh, vyjadrenie k veci)', 1], ['poj', 'Účasť na pojednávaní – za každé začaté 2 hodiny', 1], ['pojv', 'Pojednávanie, na ktorom sa len vyhlási rozhodnutie', .5], ['poj0', 'Pojednávanie odročené bez prejednania veci', .25], ['por', 'Ďalšia porada s klientom – za každú skončenú hodinu', 1], ['porK', 'Ďalšia porada s klientom – kratšia ako 1 hodina', .5], ['rok', 'Rokovanie s protistranou – za každú skončenú hodinu', 1], ['rokK', 'Rokovanie s protistranou – kratšie ako 1 hodina', .5], ['pz', 'Predžalobná výzva', 1], ['roz', 'Právny rozbor', 1], ['opr', 'Odvolanie / dovolanie / obnova konania', 1], ['opru', 'Odvolanie proti uzneseniu (nie vo veci samej) a vyjadrenie k nemu', .5], ['list', 'Listina o právnom úkone (zmluva, plná moc…)', 1], ['exe', 'Úkon v exekučnom konaní', .5], ['pol', 'Iný úkon s polovičnou sadzbou', .5]];
+const TRACT_CRIM = [['prev', 'Prevzatie a príprava obhajoby (vrátane prvej porady)', 1], ['pod', 'Písomné podanie k veci samej', 1], ['ucas', 'Účasť na vyšetrovacom úkone / pojednávaní – za každé začaté 2 hodiny', 1], ['por', 'Ďalšia porada s klientom – za každú skončenú hodinu', 2 / 3], ['rok', 'Rokovanie s protistranou – za každú skončenú hodinu', 2 / 3], ['porK', 'Porada / rokovanie kratšie ako 1 hodina', 1 / 3], ['opr', 'Odvolanie / dovolanie / obnova konania', 1], ['dz', 'Účasť na verejnom zasadnutí (okrem odvolania)', .5], ['dp', 'Návrh na zabezpečenie dôkazu / odvolanie proti uzneseniu', .5], ['vyh', 'Len vyhlásenie rozhodnutia / odročené bez prejednania', .25], ['dvt', 'Schválená dohoda o vine a treste pred podaním obžaloby (4× sadzba)', 4], ['list', 'Listina o právnom úkone', 1]];
+const trActs = k => TRCRIM(k) ? TRACT_CRIM : TRACT_CIV;
+const trBlank = () => ({ id: '', title: '', kind: 'tab', value: '', others: '', vz: '1586', vzTr: '1252', acts: [{ k: 'prev', n: 1 }, { k: 'pod', n: 1 }], persons: 1, raise: '0', vat: false, vatRate: '23', travel: '0', travelCost: '', fee: '', other: '', success: '100' });
+ui.tr = (() => { try { return Object.assign(trBlank(), JSON.parse(localStorage.getItem(TRKEY)) || {}); } catch (e) { return trBlank(); } })();
+const trSaveDraft = () => { try { localStorage.setItem(TRKEY, JSON.stringify(ui.tr)); } catch (e) { } };
+const r2 = x => Math.round(x * 100) / 100;
+function trBase(h) {
+  if (h <= 165.97) return 16.60;
+  const up = (x, d) => Math.ceil(+(x / d).toFixed(6));
+  if (h <= 663.88) return 16.60 + 1.66 * up(h - 165.97, 33.19);
+  if (h <= 6638.78) return 41.49 + 9.96 * up(h - 663.88, 331.94);
+  if (h <= 33193.92) return 220.74 + 16.60 * up(h - 6638.78, 1659.70);
+  return 486.29 + 6.64 * up(h - 33193.92, 3319.39);
+}
+function trCalc(c) {
+  const K = TRK[c.kind], crim = TRCRIM(c.kind), vz = num(crim ? c.vzTr : c.vz);
+  if (!(vz > 0)) return { err: 'Zadaj výpočtový základ (€).' };
+  let base, baseNote = '', hs = [];
+  if (K[1] === 'tab') {
+    const h = num(c.value); if (!(h > 0)) return { err: 'Zadaj tarifnú hodnotu (hodnotu veci / výšku plnenia).' };
+    hs = [h].concat(String(c.others || '').split(/[;\n]+/).map(num).filter(x => x > 0));
+    const bs = hs.map(trBase).sort((a, b) => b - a); base = bs[0];
+    if (bs.length > 1) { const add = bs.slice(1).reduce((s, x) => s + x, 0) / 3; base += add; baseNote = `spojené veci: + 1/3 sadzby ďalších ${bs.length - 1} ${pl(bs.length - 1, ['veci', 'vecí', 'vecí'])} (${eur(add)})`; }
+  } else base = vz * K[1];
+  const raisePct = Math.min(50, Math.max(0, num(c.raise) || 0)), persons = Math.max(1, Math.round(num(c.persons) || 1));
+  const rate = base * (1 + raisePct / 100);
+  const personF = 1 + 0.5 * (persons - 1);
+  const lst = trActs(c.kind), rows = []; let count = 0, fee = 0;
+  (c.acts || []).forEach(a => { const t = lst.find(x => x[0] === a.k), n = Math.max(0, Math.round(num(a.n) || 0)); if (!t || !n) return; const one = rate * t[2], sum = one * n; rows.push({ name: t[1], f: t[2], n, one, sum }); fee += sum; count += n; });
+  if (!rows.length) return { err: 'Pridaj aspoň jeden úkon právnej služby.' };
+  const feeP = fee * personF;
+  const flat = count * vz / 100, lost = (num(c.travel) || 0) * vz / 60, trav = num(c.travelCost) || 0;
+  const vatRate = c.vat ? (num(c.vatRate) || 0) : 0;
+  const net = feeP + flat + lost + trav, vat = net * vatRate / 100;
+  const court = num(c.fee) || 0, oth = num(c.other) || 0;
+  const total = net + vat + court + oth, succ = Math.min(100, Math.max(0, isFinite(num(c.success)) ? num(c.success) : 100));
+  return { base, baseNote, rate, raisePct, persons, personF, rows, count, fee, feeP, flat, lost, trav, vat, vatRate, net, court, oth, total, succ, claim: total * succ / 100, vz, crim, hs };
+}
+function trText(c, r) {
+  const L = [`Výpočet trov právneho zastúpenia${c.title ? ' – ' + c.title : ''}`, TRK[c.kind][0], `Výpočtový základ: ${eur(r.vz)}`, `Základná sadzba tarifnej odmeny za 1 úkon: ${eur(r.base)}${r.baseNote ? ' (' + r.baseNote + ')' : ''}${r.raisePct ? ` · zvýšenie ${r.raisePct} % = ${eur(r.rate)}` : ''}`, ''];
+  r.rows.forEach(x => L.push(`${x.n}× ${x.name} (${Math.round(x.f * 100) / 100}× sadzba): ${eur(x.sum)}`));
+  if (r.persons > 1) L.push(`Spoločné zastupovanie ${r.persons} osôb (druhá a ďalšia osoba −50 %): ${eur(r.feeP)}`);
+  L.push(`Tarifná odmena spolu: ${eur(r.feeP)}`, `Paušálna náhrada výdavkov (${r.count}× 1/100 VZ): ${eur(r.flat)}`);
+  if (r.lost) L.push(`Náhrada za stratu času: ${eur(r.lost)}`); if (r.trav) L.push(`Cestovné: ${eur(r.trav)}`);
+  if (r.vatRate) L.push(`DPH ${r.vatRate} %: ${eur(r.vat)}`); if (r.court) L.push(`Súdny poplatok: ${eur(r.court)}`); if (r.oth) L.push(`Ostatné výdavky: ${eur(r.oth)}`);
+  L.push('', `Trovy spolu: ${eur(r.total)}`); if (r.succ < 100) L.push(`Pri úspechu ${r.succ} %: ${eur(r.claim)}`);
+  return L.join('\n');
+}
+function trResHtml() {
+  const c = ui.tr, r = trCalc(c); if (r.err) return `<div class="res lc-hint">${esc(r.err)}</div>`;
+  const rows = r.rows.map(x => `<div class="lc-r tr"><span>${x.n}× ${esc(x.name)}</span><span>${Math.round(x.f * 100) / 100}×</span><span>${eur(x.one)}</span><b>${eur(x.sum)}</b></div>`).join('');
+  const line = (l, v, cls = '') => v ? `<div class="lc-r tr ${cls}"><span style="grid-column:span 3">${l}</span><b>${eur(v)}</b></div>` : '';
+  return `<div class="lc-sum"><div><small>Tarifná odmena</small><b>${eur(r.feeP)}</b></div><div><small>Náhrady a DPH</small><b>${eur(r.total - r.feeP - r.court - r.oth)}</b></div><div class="tot"><small>Trovy spolu</small><b>${eur(r.total)}</b></div></div>
+  ${r.succ < 100 ? `<p class="lc-succ">Pri úspechu <b>${r.succ} %</b> je nárok na náhradu <b>${eur(r.claim)}</b></p>` : ''}
+  <p class="muted small" style="margin:10px 2px">Základná sadzba za 1 úkon: <b>${eur(r.base)}</b>${r.raisePct ? ` (+${r.raisePct} % = ${eur(r.rate)})` : ''}${r.baseNote ? ' · ' + r.baseNote : ''} · výpočtový základ ${eur(r.vz)} · úkonov ${r.count}</p>
+  <details class="lc-det" open><summary>Rozpis výpočtu</summary><div class="lc-tab"><div class="lc-r tr hd"><span>Úkon</span><span>Podiel</span><span>Za 1</span><span>Spolu</span></div>${rows}
+  ${r.persons > 1 ? line(`Spoločné zastupovanie ${r.persons} osôb (druhá a ďalšia osoba −50 %)`, r.feeP - r.fee, 'pay') : ''}${line('Paušálna náhrada výdavkov (1/100 VZ za úkon)', r.flat)}${line('Náhrada za stratu času pri ceste (1/60 VZ za polhodinu)', r.lost)}${line('Cestovné', r.trav)}${line(`DPH ${r.vatRate} %`, r.vat)}${line('Súdny poplatok', r.court)}${line('Ostatné hotové výdavky', r.oth)}</div></details>
+  <div class="row wrap" style="margin-top:10px"><button type="button" class="btn sm" data-act="tr-copy">📋 Kopírovať výpočet</button><button type="button" class="btn sm" data-act="tr-save">💾 Uložiť</button></div>`;
+}
+function trActsHtml() {
+  const lst = trActs(ui.tr.kind);
+  return (ui.tr.acts || []).map((a, i) => `<div class="tr-act"><select data-tr="a:${i}:k">${lst.map(t => `<option value="${t[0]}" ${a.k === t[0] ? 'selected' : ''}>${esc(t[1])}</option>`).join('')}</select><input type="number" min="1" step="1" data-tr="a:${i}:n" value="${esc(a.n)}" title="Počet"><button type="button" class="icon" data-act="tr-adel" data-i="${i}" title="Odstrániť">✕</button></div>`).join('');
+}
+function trCases() {
+  if (!S.tcases.length) return '';
+  const items = S.tcases.slice().sort((a, b) => (b._m || 0) - (a._m || 0)).map(k => { const r = trCalc(k); return `<div class="lc-case"><div><b>${esc(k.title || 'Trovy bez názvu')}</b><div class="muted small">${esc(TRK[k.kind]?.[0].split(' – ')[0] || '')}${r.err ? '' : ` · spolu <b>${eur(r.total)}</b>`}</div></div><div class="row"><button type="button" class="btn sm" data-act="tr-load" data-id="${k.id}">Otvoriť</button><button type="button" class="icon" data-act="tr-del" data-id="${k.id}" title="Zmazať">🗑</button></div></div>`; }).join('');
+  return `<h3 style="margin:18px 0 8px">Uložené výpočty trov</h3><div class="lc-cases">${items}</div>`;
+}
+function trCard() {
+  const c = ui.tr, crim = TRCRIM(c.kind), isTab = TRK[c.kind][1] === 'tab';
+  return `<section class="card lc" id="tr"><div class="ch"><h2>⚖️ Výpočet trov právneho zastúpenia</h2><button type="button" class="btn sm ghost" data-act="tr-new">Nový výpočet</button></div>
+  <p class="muted small">Tarifná odmena advokáta podľa vyhlášky č. 655/2004 Z. z. (znenie od 1. 1. 2024): základná sadzba × úkony právnej služby + paušálna náhrada výdavkov (1/100 výpočtového základu za úkon) + DPH. Výpočtový základ pre rok 2026 je 1 586 € (trestné a priestupkové veci 1 252 €) – pre iný rok ho prepíš.</p>
+  <div class="lc-grid"><div class="lc-form"><div class="fgrid">
+  <label class="fld"><span>Názov (nepovinné)</span><input data-tr="title" value="${esc(c.title)}" placeholder="napr. Žaloba o zaplatenie"></label>
+  <label class="fld"><span>Druh veci</span><select data-tr="kind">${Object.entries(TRK).map(([k, v]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${esc(v[0])}</option>`).join('')}</select></label>
+  <label class="fld half" ${isTab ? '' : 'hidden'} data-trshow="tab"><span>Tarifná hodnota v €</span><input type="text" inputmode="decimal" data-tr="value" value="${esc(c.value)}" placeholder="napr. 5 000"></label>
+  <label class="fld half" ${isTab ? '' : 'hidden'} data-trshow="tab"><span>Spojené veci – ďalšie hodnoty (;)</span><input data-tr="others" value="${esc(c.others)}" placeholder="nepovinné"></label>
+  <label class="fld half" ${crim ? 'hidden' : ''} data-trshow="civ"><span>Výpočtový základ (€)</span><input type="text" inputmode="decimal" data-tr="vz" value="${esc(c.vz)}"></label>
+  <label class="fld half" ${crim ? '' : 'hidden'} data-trshow="crim"><span>Výpočtový základ – trestné (€)</span><input type="text" inputmode="decimal" data-tr="vzTr" value="${esc(c.vzTr)}"></label>
+  <label class="fld half"><span>Zvýšenie sadzby % (max. 50)</span><input type="text" inputmode="decimal" data-tr="raise" value="${esc(c.raise)}" title="Mimoriadne obťažné, časovo náročné úkony, cudzie právo alebo jazyk (§ 13 ods. 5)"></label>
+  <label class="fld"><span>Úkony právnej služby</span><div id="tracts">${trActsHtml()}</div><button type="button" class="btn sm" data-act="tr-aadd" style="align-self:flex-start">＋ Pridať úkon</button></label>
+  <label class="fld half"><span>Počet zastúpených osôb</span><input type="number" min="1" data-tr="persons" value="${esc(c.persons)}"></label>
+  <label class="fld half"><span>Úspech v spore %</span><input type="text" inputmode="decimal" data-tr="success" value="${esc(c.success)}"></label>
+  <label class="fld half"><span>Cesta mimo sídla (polhodiny)</span><input type="number" min="0" data-tr="travel" value="${esc(c.travel)}"></label>
+  <label class="fld half"><span>Cestovné (€)</span><input type="text" inputmode="decimal" data-tr="travelCost" value="${esc(c.travelCost)}"></label>
+  <label class="fld half"><span>Súdny poplatok (€)</span><input type="text" inputmode="decimal" data-tr="fee" value="${esc(c.fee)}"></label>
+  <label class="fld half"><span>Ostatné výdavky (€)</span><input type="text" inputmode="decimal" data-tr="other" value="${esc(c.other)}" placeholder="znalec, ..."></label>
+  <label class="lc-chk fld"><span style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-weight:500;color:var(--muted);font-size:13px"><input type="checkbox" data-tr="vat" ${c.vat ? 'checked' : ''}> Advokát je platiteľ DPH – sadzba <input type="text" inputmode="decimal" data-tr="vatRate" value="${esc(c.vatRate)}" style="width:64px;padding:4px 8px"> %</span></label>
+  </div></div><div class="lc-out"><div id="trres">${trResHtml()}</div></div></div>${trCases()}
+  <p class="muted small" style="margin-top:14px">Orientačný výpočet. Súd môže priznať náhradu trov podľa vlastného posúdenia (pomer úspechu, účelnosť, § 255 a nasl. CSP). Overte si aktuálne znenie vyhlášky v Slov-Lex – po 1. 1. 2024 mohlo dôjsť k zmenám. Hotové výdavky ako súdny poplatok sa DPH nezvyšujú.</p></section>`;
+}
+function trUpd() { const el = $('#trres'); if (el) el.innerHTML = trResHtml(); }
+function trFromEl(el) {
+  const k = el.dataset.tr, c = ui.tr;
+  if (k.startsWith('a:')) { const [, i, f] = k.split(':'); if (c.acts[+i]) c.acts[+i][f] = el.value; }
+  else c[k] = el.type === 'checkbox' ? el.checked : el.value;
+  if (k === 'kind') { const l = trActs(c.kind).map(t => t[0]); c.acts.forEach(a => { if (!l.includes(a.k)) a.k = l[0]; }); trSaveDraft(); render(); return; }
+  trSaveDraft(); trUpd();
+}
+document.addEventListener('input', e => { if (e.target.dataset?.tr && e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') trFromEl(e.target); });
+document.addEventListener('change', e => { if (e.target.dataset?.tr) trFromEl(e.target); });
+Object.assign(A, {
+  'tr-new': () => { ui.tr = trBlank(); trSaveDraft(); render(); },
+  'tr-aadd': () => { ui.tr.acts.push({ k: trActs(ui.tr.kind)[0][0], n: 1 }); trSaveDraft(); render(); },
+  'tr-adel': el => { ui.tr.acts.splice(+el.dataset.i, 1); trSaveDraft(); render(); },
+  'tr-copy': async () => { const r = trCalc(ui.tr); if (r.err) return toast(r.err); try { await navigator.clipboard.writeText(trText(ui.tr, r)); toast('Výpočet skopírovaný do schránky'); } catch (e) { toast('Kopírovanie sa nepodarilo'); } },
+  'tr-save': () => {
+    const c = ui.tr, r = trCalc(c); if (r.err) return toast(r.err);
+    const rec = JSON.parse(JSON.stringify(c)); rec.title = (rec.title || '').trim() || `Trovy ${eur(r.total)}`;
+    const ex = c.id && S.tcases.find(x => x.id === c.id);
+    if (ex) Object.assign(ex, rec); else { rec.id = uid(); S.tcases.push(rec); c.id = rec.id; c.title = rec.title; }
+    trSaveDraft(); save(); render(); toast('Výpočet uložený');
+  },
+  'tr-load': el => { const k = S.tcases.find(x => x.id === el.dataset.id); if (!k) return; ui.tr = Object.assign(trBlank(), JSON.parse(JSON.stringify(k))); trSaveDraft(); render(); document.getElementById('tr')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+  'tr-del': el => { if (!confirm('Zmazať tento uložený výpočet?')) return; const id = el.dataset.id; S.tcases = S.tcases.filter(x => x.id !== id); if (ui.tr.id === id) ui.tr.id = ''; save(); render(); }
+});
