@@ -824,19 +824,34 @@ function avatarResize(file) {
 }
 function buildSide() {
   const NAVG = [['Štúdium', ['prehlad', 'ulohy', 'kalendar', 'rozvrh']], ['Materiály', ['dokumenty', 'poznamky', 'kartky', 'predmety']], ['Nástroje', ['sustredenie', 'zdroje']], ['Aplikácia', ['nastavenia']]];
-  const navLink = k => { const v = VIEWS[k]; return v ? `<a href="#${k}" class="${k === route ? 'on' : ''}"><span>${v[1]}</span><em>${v[0]}</em></a>` : ''; };
+  const navLink = k => { const v = VIEWS[k]; return v ? `<a href="#${k}" class="${k === route ? 'on' : ''}${MTABS.includes(k) ? ' mtab' : ''}"><span>${v[1]}</span><em>${v[0]}</em></a>` : ''; };
   $('#side').innerHTML = `<div class="brand"><span class="logo">⚖️</span><div class="brand-t"><b>Iustitia</b><small>študijný denník</small></div></div>
   <a href="#nastavenia" class="prof" title="Upraviť profil">${avatarHtml()}<span class="prof-t"><b>${esc(S.settings.name || 'Môj profil')}</b><small>${S.settings.avatar ? 'Upraviť profil' : 'Pridať fotku'}</small></span></a>
-  <nav>${NAVG.map(([g, ks]) => `<div class="navgrp">${g}</div>${ks.map(navLink).join('')}`).join('')}${Object.keys(VIEWS).filter(k => !NAVG.some(g => g[1].includes(k))).map(navLink).join('')}</nav>
+  <nav>${NAVG.map(([g, ks]) => `<div class="navgrp">${g}</div>${ks.map(navLink).join('')}`).join('')}${Object.keys(VIEWS).filter(k => !NAVG.some(g => g[1].includes(k))).map(navLink).join('')}<a id="navmore" role="button" tabindex="0" data-act="more-open" class="${MTABS.includes(route) ? '' : 'on'}"><span>☰</span><em>Viac</em></a></nav>
   <div class="foot"><div class="pill" id="sbT"></div>${(() => { try { return syncChipHtml(); } catch (e) { return ''; } })()}<button class="btn" data-act="refresh-ui" title="Prekresliť zobrazenie bez obnovenia celej stránky">↻ Obnoviť zobrazenie</button><button class="btn" data-act="theme">🌓 Vzhľad</button></div>`;
   updTimer();
+  try { navDot(); } catch (e) { }
+}
+/* telefón: spodná lišta = 4 hlavné sekcie + „Viac“ so zvyškom a stavom synchronizácie */
+const MTABS = ['prehlad', 'ulohy', 'kalendar', 'rozvrh'];
+function navDot() { const m = $('#navmore'); if (!m) return; const s = syncChipState(); m.dataset.sync = s ? s[0] : ''; m.setAttribute('aria-label', 'Viac' + (s ? ' – ' + s[1] : '')); }
+const closeMore = () => { const d = $('#moresheet'); if (d) { d.close(); d.remove(); } };
+function openMore() {
+  closeMore(); const s = syncChipState();
+  const d = Object.assign(document.createElement('dialog'), { id: 'moresheet', className: 'modal' });
+  d.innerHTML = `<h3>Viac</h3><div class="mgrid">${Object.entries(VIEWS).filter(([k]) => !MTABS.includes(k)).map(([k, v]) => `<a href="#${k}" class="${k === route ? 'on' : ''}"><span>${v[1]}</span>${v[0]}</a>`).join('')}</div>
+    <div class="msync ${s ? s[0] : ''}"><span>${s ? s[1] : 'Synchronizácia je vypnutá'}</span>${s ? `<button class="btn sm" data-act="more-sync">${DRIVE.needAuth ? 'Prihlásiť' : 'Synchronizovať'}</button>` : '<a class="btn sm" href="#nastavenia">Zapnúť</a>'}</div>
+    <div class="row"><button class="btn" data-act="more-theme">🌓 Vzhľad</button><button class="btn" data-act="more-close" style="margin-left:auto">Zavrieť</button></div>`;
+  d.addEventListener('click', e => { if (e.target === d || e.target.closest('a[href]')) closeMore(); });
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d); d.showModal();
 }
 function render() {
   if (nTimer) flushNote();
   const v = VIEWS[route]; $('#main').innerHTML = v[2](); buildSide(); if (route === 'nastavenia') { aiStatus(); syncInfo(); }
   if (route === 'nastavenia' && navigator.storage?.estimate) navigator.storage.estimate().then(e => { const el = $('#storinfo'); if (el) el.textContent = `Využité úložisko prehliadača: ${fmtSize(e.usage || 0)}`; });
 }
-window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r in VIEWS) { route = r; ui.study = null; render(); scrollTo(0, 0); } });
+window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r in VIEWS) { closeMore(); route = r; ui.study = null; render(); scrollTo(0, 0); } });
 function applyTheme() { document.documentElement.dataset.theme = S.settings.theme; }
 
 /* ====================== AKCIE ====================== */
@@ -911,7 +926,11 @@ const A = {
   backup: exportAll, restore: () => $('#restfile').click(), demo: loadDemo,
   wipe: async () => { if (!confirm('Naozaj vymazať VŠETKO? Odporúčame najprv stiahnuť zálohu.')) return; if (!confirm('Posledné upozornenie – dáta sa nedajú obnoviť.')) return; localStorage.removeItem(KEY); S = load(); await DB.clear(); docs = []; applyTheme(); render(); toast('Všetko vymazané'); }
 };
-Object.assign(A, NOTE_ACTIONS);
+Object.assign(A, NOTE_ACTIONS, {
+  'more-open': openMore, 'more-close': closeMore,
+  'more-theme': () => A.theme(),
+  'more-sync': () => { closeMore(); return DRIVE.needAuth ? A['pill-auth']() : A['sync-now'](); }
+});
 document.addEventListener('click', e => {
   const el = e.target.closest?.('[data-act]'); if (!el || !A[el.dataset.act]) return;
   const bad = err => { logErr('akcia ' + el.dataset.act, err); toast('⚠️ Nastala chyba: ' + (err?.message || err)); };
@@ -1266,7 +1285,7 @@ let docsLoaded = false;
 const SYNC = { mode: 'off', on: false, rev: 0, dirty: false, busy: false, again: false, timer: null, last: 0, err: '', prog: '', pristine: false, local: true, loop: false };
 const modeKey = () => 'iustitia.sync' + (SYNC.mode === 'server' ? '' : '.' + SYNC.mode);
 const syncSave = () => { try { localStorage.setItem(modeKey(), JSON.stringify({ rev: SYNC.rev, dirty: SYNC.dirty, ok: SYNC.ok || 0 })); } catch (e) { } };
-function syncSoon() { if (!SYNC.on) return; clearTimeout(SYNC.timer); SYNC.timer = setTimeout(() => syncNow(), 8000); }   // zmeny sa zhromaždia a odošlú naraz (nie po každom stlačení klávesu)
+function syncSoon() { if (!SYNC.on) return; clearTimeout(SYNC.timer); SYNC.timer = setTimeout(() => syncNow(), 2500); }   // zmeny sa zhromaždia a odošlú naraz (nie po každom stlačení klávesu)
 function syncTouch() { if (!SYNC.on) return; SYNC.dirty = true; syncSave(); syncSoon(); }
 /* zlúčenie po položkách: vyhráva novšia úprava (_m), zmazanie vyhráva nad staršou úpravou, poznámky upravené na oboch miestach naraz sa nestratia (vznikne kópia) */
 function mergeState(srv, loc, since) {
@@ -1476,6 +1495,7 @@ function syncChipState() {
   try {
     if (!SYNC.on) return null;
     if (navigator.onLine === false) return ['off', '📴 Bez internetu · odošle sa neskôr'];
+    if (SYNC.mode === 'drive' && DRIVE.needAuth && !window.__DRIVE_TOKEN) return ['err', '🔑 Treba sa prihlásiť do Google'];
     if (SYNC.busy || SYNC.prog) return ['busy', '⏳ Synchronizujem…'];
     if (SYNC.err) return ['err', DRIVE.needAuth ? '🔑 Treba sa prihlásiť do Google' : '⚠️ Synchronizácia zlyhala · skúsiť znova'];
     if (SYNC.dirty) return ['busy', '⏳ Čaká na odoslanie…'];
@@ -1487,7 +1507,8 @@ function syncChipHtml() { const s = syncChipState(); return `<button class="schi
 const schipM = Object.assign(document.createElement('button'), { id: 'schipM', hidden: true }); schipM.dataset.act = 'sync-now'; document.body.append(schipM);   // na telefóne (spodné menu nemá miesto) – ukáže sa len pri probléme
 function updSyncChip() {
   const s0 = syncChipState(); schipM.hidden = !s0 || s0[0] === 'ok' || s0[0] === 'busy' && !SYNC.err; if (s0) { schipM.className = 'schip ' + s0[0]; schipM.textContent = s0[1]; schipM.dataset.act = s0[0] === 'err' && DRIVE.needAuth ? 'pill-auth' : 'sync-now'; }
-  const el = $('#schip'); if (!el) return; const s = syncChipState(); el.hidden = !s; if (s) { el.className = 'schip ' + s[0]; el.textContent = s[1]; el.dataset.act = s[0] === 'err' && DRIVE.needAuth ? 'pill-auth' : 'sync-now'; } }
+  const el = $('#schip'); if (!el) return; const s = syncChipState(); el.hidden = !s; if (s) { el.className = 'schip ' + s[0]; el.textContent = s[1]; el.dataset.act = s[0] === 'err' && DRIVE.needAuth ? 'pill-auth' : 'sync-now'; }
+  navDot(); }
 setInterval(updSyncChip, 20000);
 addEventListener('online', () => { updSyncChip(); syncNow(); }); addEventListener('offline', updSyncChip);
 function showPill() { const p = $('#syncpill'); if (p) p.classList.toggle('show', DRIVE.needAuth && (DRIVE.failed || localStorage.getItem('iustitia.autorenew') === 'off')); }
@@ -1497,11 +1518,11 @@ async function syncNow(force) {
   if (force) SYNC.forceFull = true;
   if (SYNC.mode === 'drive' && DRIVE.needAuth && !window.__DRIVE_TOKEN) return;
   if (SYNC.busy) { if (Date.now() - (SYNC.busyAt || 0) > 180000) SYNC.busy = false; else { SYNC.again = true; return; } }   // zaseknutá synchronizácia sa po 3 min uvoľní
-  SYNC.busy = true; SYNC.busyAt = Date.now(); let changed = false;
+  SYNC.busy = true; SYNC.busyAt = SYNC.tried = Date.now(); let changed = false;
   if (navigator.onLine === false) { SYNC.busy = false; updSyncChip(); return; }
   updSyncChip();
   /* dokumenty sa kontrolujú len keď sa niečo zmenilo, ručne, alebo raz za 5 minút – nie pri každej kontrole stavu */
-  const full = SYNC.forceFull || SYNC.docsDirty || !SYNC.docsAt || Date.now() - SYNC.docsAt > 300000 || Object.keys(S.docDel || {}).length > 0; SYNC.forceFull = false;
+  const full = SYNC.forceFull || SYNC.docsDirty || !SYNC.docsAt || Date.now() - SYNC.docsAt > 120000 || Object.keys(S.docDel || {}).length > 0; SYNC.forceFull = false;
   try { await SB().begin(full); changed = await syncState(); if (full) { changed = (await syncDocs()) || changed; SYNC.docsAt = Date.now(); SYNC.docsDirty = false; } SYNC.last = Date.now(); SYNC.polled = SYNC.last; if (!SYNC.dirty) { SYNC.ok = SYNC.last; syncSave(); } SYNC.err = ''; DRIVE.needAuth = false; DRIVE.failed = false; }
   catch (e) {
     if (e.message === 'AUTH') { DRIVE.needAuth = true; SYNC.err = 'Treba sa prihlásiť do Google – klikni na „☁ Obnoviť synchronizáciu“.'; }
@@ -1525,13 +1546,13 @@ async function initSync() {
     if (!DRIVE.token && (await deskInfo()).desktop) { try { await deskToken(); } catch (e) { } }
     if (!DRIVE.token && !window.__DRIVE_TOKEN) { if (localStorage.getItem('iustitia.gconn')) { DRIVE.needAuth = true; showPill(); } else { SYNC.err = 'Google Drive ešte nie je pripojený – Nastavenia → Synchronizácia.'; return; } }
   }
-  SYNC.on = true; syncNow();
+  SYNC.on = true; updSyncChip(); syncNow();
   if (!SYNC.loop) {
     SYNC.loop = true;
-    /* kontrola zmien z druhého zariadenia: server každú minútu, Google Drive každé 3 minúty – a len keď je okno viditeľné */
-    setInterval(() => { if (document.visibilityState === 'visible' && Date.now() - (SYNC.polled || 0) >= (SYNC.mode === 'drive' ? 180000 : 60000)) syncNow(); }, 20000);
+    /* kontrola zmien z druhého zariadenia: server každých 10 s, Google Drive každých 30 s (1 malý dotaz) – a len keď je okno viditeľné */
+    setInterval(() => { if (document.visibilityState === 'visible' && Date.now() - (SYNC.tried || 0) >= (SYNC.mode === 'drive' ? 30000 : 10000)) syncNow(); }, 5000);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') { if (Date.now() - (SYNC.polled || 0) > 30000) syncNow(); }
+      if (document.visibilityState === 'visible') { const away = Date.now() - (SYNC.tried || 0); if (away > 2000) syncNow(away > 60000); }   // po návrate hneď skontroluj (po dlhšej pauze aj dokumenty)
       else if (SYNC.dirty) syncNow();                                   // pri odchode z okna odošli, čo je rozpracované
     });
   }
