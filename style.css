@@ -872,7 +872,7 @@ main:has(.nwrap.edit){padding-top:16px;padding-bottom:16px}
   /* rovnaké medzery a výšky ovládacích prvkov */
   main{padding:16px var(--gap) calc(var(--tabh) + 34px + env(safe-area-inset-bottom));padding-top:calc(16px + env(safe-area-inset-top))}
   .page-h{margin:calc(-16px - env(safe-area-inset-top)) calc(-1 * var(--gap)) var(--gap);padding:calc(10px + env(safe-area-inset-top)) var(--gap) 10px;padding-right:64px;min-height:calc(60px + env(safe-area-inset-top));border-bottom-color:var(--line)}
-  .page-h .hdr-av{right:var(--gap);top:auto;bottom:10px}
+  .page-h .hdr-av{right:var(--gap);top:calc(10px + env(safe-area-inset-top))}
   .page-h .btn,.addtask .btn,.hero .btn{min-height:44px}
   .grid2,.grid2[style],.stats{gap:var(--gap)!important}
   .card{padding:14px}
