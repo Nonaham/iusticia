@@ -137,7 +137,7 @@ function openForm(title, fields, vals, onSave, onDelete, saveLabel = 'Uložiť')
   document.body.append(dlg); dlg.showModal();
   dlg.addEventListener('close', () => dlg.remove());
   $('[data-close]', dlg).onclick = () => dlg.close();
-  if (onDelete) $('[data-del]', dlg).onclick = () => { if (confirm('Naozaj zmazať?')) { onDelete(); dlg.close(); } };
+  if (onDelete) $('[data-del]', dlg).onclick = async () => { if (await ask('Naozaj zmazať?', 'Zmazať')) { onDelete(); dlg.close(); } };
   $('form', dlg).onsubmit = e => {
     e.preventDefault(); const fd = new FormData(e.target), o = {};
     fields.forEach(f => o[f.name] = fd.get(f.name));
@@ -726,7 +726,7 @@ async function exportAll() {
 async function importAll(file) {
   let j; try { j = JSON.parse(await file.text()); } catch (e) { return toast('Súbor nie je platná záloha'); }
   if (j.app !== 'iustitia') return toast('Toto nie je záloha Iustitie');
-  if (!confirm('Obnovenie nahradí všetky aktuálne dáta. Pokračovať?')) return;
+  if (!await ask('Obnovenie nahradí všetky aktuálne dáta. Pokračovať?')) return;
   S = Object.assign(blank(), j.data); save();
   if (j.docs) await DB.clear(); if (j.docs) docs = [];
   for (const d of j.docs || []) { const blob = await (await fetch(d.data)).blob(); const x = { ...d, blob }; delete x.data; await DB.put(x); docs.push(x); }
@@ -852,7 +852,11 @@ function render() {
   if (route === 'nastavenia' && navigator.storage?.estimate) navigator.storage.estimate().then(e => { const el = $('#storinfo'); if (el) el.textContent = `Využité úložisko prehliadača: ${fmtSize(e.usage || 0)}`; });
 }
 window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r in VIEWS) { closeMore(); route = r; ui.study = null; render(); scrollTo(0, 0); } });
-function applyTheme() { document.documentElement.dataset.theme = S.settings.theme; }
+function applyTheme() {
+  document.documentElement.dataset.theme = S.settings.theme;
+  const m = document.querySelector('meta[name=theme-color]'), bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  if (m && bg) m.content = bg;
+}
 
 /* ====================== AKCIE ====================== */
 const A = {
@@ -864,10 +868,10 @@ const A = {
       v => { v.prio = +v.prio; Object.assign(x, v); save(); render(); });
   },
   'task-filter': el => { ui.taskFilter = el.dataset.k; render(); },
-  'task-clear': () => { if (confirm('Zmazať všetky hotové úlohy?')) { S.tasks = S.tasks.filter(t => !t.done); save(); render(); } },
+  'task-clear': async () => { if (await ask('Zmazať všetky hotové úlohy?')) { S.tasks = S.tasks.filter(t => !t.done); save(); render(); } },
   'habit-add': () => openForm('Nový denný návyk', [{ name: 'text', label: 'Návyk', req: 1, ph: 'napr. Prečítať 10 strán zákonníka' }], null, v => { S.habits.push({ id: uid(), text: v.text, log: {} }); save(); render(); }),
   'habit-toggle': el => { const h = S.habits.find(x => x.id === el.dataset.id), t = today(); if (h.log[t]) delete h.log[t]; else h.log[t] = true; save(); render(); },
-  'habit-del': el => { if (confirm('Zmazať návyk?')) { S.habits = S.habits.filter(h => h.id !== el.dataset.id); save(); render(); } },
+  'habit-del': async el => { if (await ask('Zmazať návyk?')) { S.habits = S.habits.filter(h => h.id !== el.dataset.id); save(); render(); } },
   'cal-prev': () => { ui.cal.m--; if (ui.cal.m < 0) { ui.cal.m = 11; ui.cal.y--; } render(); },
   'cal-next': () => { ui.cal.m++; if (ui.cal.m > 11) { ui.cal.m = 0; ui.cal.y++; } render(); },
   'cal-today': () => { const n = new Date(); ui.cal = { y: n.getFullYear(), m: n.getMonth() }; ui.sel = today(); render(); },
@@ -878,7 +882,7 @@ const A = {
   'les-edit': el => lessonForm(S.lessons.find(l => l.id === el.dataset.id)),
   'tt-import': () => $('#ttfile').click(),
   'tt-template': () => downloadBlob(new Blob(['﻿den;od;do;predmet;miestnost;vyucujuci;typ\nPondelok;08:00;09:30;Rímske právo;A102;JUDr. Novák;Prednáška\nPondelok;10:00;11:30;Ústavné právo;B204;doc. Kováč;Seminár\nUtorok;09:00;10:30;Občianske právo hmotné;A101;JUDr. Horváth;Prednáška\n'], { type: 'text/csv' }), 'rozvrh-sablona.csv'),
-  'tt-clear': () => { if (confirm('Vymazať celý rozvrh?')) { S.lessons = []; save(); render(); } },
+  'tt-clear': async () => { if (await ask('Vymazať celý rozvrh?')) { S.lessons = []; save(); render(); } },
   'doc-pick': () => $('#docfile').click(),
   'doc-open': el => previewDoc(docs.find(d => d.id === el.dataset.id)),
   'doc-dl': el => { const d = docs.find(x => x.id === el.dataset.id); downloadBlob(d.blob, d.name); },
@@ -888,7 +892,7 @@ const A = {
     openForm('Upraviť dokument', [{ name: 'name', label: 'Názov súboru', req: 1 }, { name: 'subjectId', label: 'Predmet', type: 'select', options: subjOpts(), half: 1 }, { name: 'cat', label: 'Kategória', type: 'select', options: [['', '— žiadna —'], ...DOC_CATS], half: 1 }], d,
       async v => { Object.assign(d, v); await DB.put(d); renderDocList(); });
   },
-  'doc-del': async el => { const d = docs.find(x => x.id === el.dataset.id); if (!confirm(`Zmazať „${d.name}“? Nedá sa vrátiť späť.`)) return; await DB.del(d.id); docs = docs.filter(x => x !== d); S.docDel = S.docDel || {}; S.docDel[d.id] = Date.now(); save(); renderDocList(); },
+  'doc-del': async el => { const d = docs.find(x => x.id === el.dataset.id); if (!await ask(`Zmazať „${d.name}“? Nedá sa vrátiť späť.`)) return; await DB.del(d.id); docs = docs.filter(x => x !== d); S.docDel = S.docDel || {}; S.docDel[d.id] = Date.now(); save(); renderDocList(); },
   'subj-add': () => subjForm(null),
   'subj-edit': el => subjForm(subj(el.dataset.id)),
   'subj-docs': el => { ui.docSubj = el.dataset.id; ui.docCat = ''; ui.docQ = ''; },
@@ -914,7 +918,7 @@ const A = {
   'ab-now': () => AB.server ? AB.runServer(true) : AB.run(true),
   'ab-restore': async () => {
     const r = await fetch('/api/backup'); if (!r.ok) return toast('Na disku zatiaľ nie je žiadna záloha');
-    const j = await r.json(); if (!confirm('Obnovenie nahradí všetky aktuálne dáta zálohou z disku. Pokračovať?')) return;
+    const j = await r.json(); if (!await ask('Obnovenie nahradí všetky aktuálne dáta zálohou z disku. Pokračovať?')) return;
     S = Object.assign(blank(), j.data); save(); await DB.clear(); docs = [];
     for (const m of j.docsMeta || []) {
       const rr = await fetch('/api/doc?name=' + encodeURIComponent(`${m.id}_${m.name}`.replace(/[\\/:*?"<>|]/g, '_')));
@@ -924,7 +928,7 @@ const A = {
   },
   'ab-off': async () => { AB.handle = null; AB.last = 0; await kv.set('dir', null); render(); toast('Auto-záloha vypnutá'); },
   backup: exportAll, restore: () => $('#restfile').click(), demo: loadDemo,
-  wipe: async () => { if (!confirm('Naozaj vymazať VŠETKO? Odporúčame najprv stiahnuť zálohu.')) return; if (!confirm('Posledné upozornenie – dáta sa nedajú obnoviť.')) return; localStorage.removeItem(KEY); S = load(); await DB.clear(); docs = []; applyTheme(); render(); toast('Všetko vymazané'); }
+  wipe: async () => { if (!await ask('Naozaj vymazať VŠETKO? Odporúčame najprv stiahnuť zálohu.')) return; if (!await ask('Posledné upozornenie – dáta sa nedajú obnoviť.')) return; localStorage.removeItem(KEY); S = load(); await DB.clear(); docs = []; applyTheme(); render(); toast('Všetko vymazané'); }
 };
 Object.assign(A, NOTE_ACTIONS, {
   'more-open': openMore, 'more-close': closeMore,
@@ -1000,9 +1004,9 @@ async function docEditor(d) {
       : `<textarea id="ptxt" spellcheck="true" style="min-height:62vh;font:14px/1.6 ui-monospace,Consolas,monospace">${esc(raw)}</textarea>`}`;
   document.body.append(dlg); dlg.showModal();
   (kind === 'rich' ? $('#ned', dlg) : $('#ptxt', dlg)).focus();
-  dlg.addEventListener('cancel', e => { if (!confirm('Zavrieť bez uloženia zmien?')) e.preventDefault(); });
+  dlg.addEventListener('cancel', e => { e.preventDefault(); ask('Zavrieť bez uloženia zmien?', 'Zavrieť').then(ok => ok && dlg.close()); });
   dlg.addEventListener('close', () => { nRange = null; dlg.remove(); });
-  $('[data-x]', dlg).onclick = () => { if (confirm('Zavrieť bez uloženia zmien?')) dlg.close(); };
+  $('[data-x]', dlg).onclick = async () => { if (await ask('Zavrieť bez uloženia zmien?', 'Zavrieť')) dlg.close(); };
   $('[data-s]', dlg).onclick = async () => {
     const blob = kind === 'rich' ? new Blob(['﻿' + wrapDoc(d.name, $('#ned', dlg).innerHTML)], { type: 'application/msword' }) : new Blob([$('#ptxt', dlg).value], { type: 'text/plain' });
     d.blob = blob; d.size = blob.size; d.type = blob.type; await DB.put(d); dlg.close(); renderDocList(); toast('Dokument uložený');
@@ -1202,9 +1206,9 @@ Object.assign(A, {
     const f = fById(el.dataset.id);
     openForm('Upraviť priečinok', [{ name: 'name', label: 'Názov', req: 1 }, { name: 'parent', label: 'Umiestnenie', type: 'select', options: folderOpts(f.id) }], { name: f.name, parent: f.parent || '' }, v => { f.name = v.name.trim(); f.parent = v.parent; save(); render(); });
   },
-  'folder-del': el => {
+  'folder-del': async el => {
     const f = fById(el.dataset.id), n = docs.filter(d => folderOf(d) === f.id).length + S.folders.filter(x => x.parent === f.id).length;
-    if (!confirm(`Zmazať priečinok „${f.name}“?${n ? ` Jeho obsah (${n}) sa presunie o úroveň vyššie – nič sa nevymaže.` : ''}`)) return;
+    if (!await ask(`Zmazať priečinok „${f.name}“?${n ? ` Jeho obsah (${n}) sa presunie o úroveň vyššie – nič sa nevymaže.` : ''}`)) return;
     S.folders.filter(x => x.parent === f.id).forEach(x => x.parent = f.parent || '');
     docs.filter(d => folderOf(d) === f.id).forEach(d => { d.folder = f.parent || ''; DB.put(d); });
     S.folders = S.folders.filter(x => x !== f); if (ui.docFolder === f.id) ui.docFolder = f.parent || ''; save(); render();
@@ -1612,7 +1616,7 @@ Object.assign(A, {
     const r = await fetch('/api/sync/pin', { method: 'POST', body: JSON.stringify({ pin }) }); if (!r.ok) return toast('⚠️ ' + ((await r.json().catch(() => ({}))).error?.message || 'Chyba'));
     toast('Heslo nastavené'); syncInfo();
   },
-  'sync-pin-off': async () => { if (!confirm('Vypnúť prístup z telefónu? Telefón sa odhlási a stránka sa tam prestane otvárať.')) return; await fetch('/api/sync/pin', { method: 'DELETE' }); toast('Prístup z telefónu vypnutý'); syncInfo(); },
+  'sync-pin-off': async () => { if (!await ask('Vypnúť prístup z telefónu? Telefón sa odhlási a stránka sa tam prestane otvárať.')) return; await fetch('/api/sync/pin', { method: 'DELETE' }); toast('Prístup z telefónu vypnutý'); syncInfo(); },
   'drive-client-save': () => { const v = $('#gclient').value.trim(); try { localStorage.setItem('iustitia.gclient', v); } catch (e) { } toast('Client ID uložené'); render(); },
   'drive-connect': async () => {
     try { await driveAuth(true); DRIVE.needAuth = false; DRIVE.failed = false; showPill(); toast('✅ Google Drive pripojený'); if (SYNC.mode !== 'drive') setSyncMode('drive'); else { SYNC.on = true; initSync(); } render(); }
@@ -1838,9 +1842,9 @@ CH['set-sem'] = el => { S.settings.sem = el.value; save(); render(); };
 Object.assign(A, {
   'sub-sem': el => { ui.subSem = el.dataset.k; render(); },
   'tt-sem': el => { ui.ttSem = el.dataset.k; render(); },
-  'tt-clear': () => {
+  'tt-clear': async () => {
     const sem = ui.ttSem || curSem();
-    if (!confirm(`Vymazať rozvrh (${SEMS[sem][0].toLowerCase()})?`)) return;
+    if (!await ask(`Vymazať rozvrh (${SEMS[sem][0].toLowerCase()})?`)) return;
     const del = new Set(lessonsFor(sem).map(l => l.id)); S.lessons = S.lessons.filter(l => !del.has(l.id)); save(); render();
   }
 });
@@ -2226,7 +2230,7 @@ async function ecbRefresh(force) {
   finally { ecbRefresh.busy = false; }
 }
 const LCKEY = 'iustitia.lcdraft';
-const lcBlank = () => ({ id: '', title: '', regime: 'oz', principal: '', due: '', end: '', rateMode: 'ecb', rate: '', premium: '9', interestFirst: true, partials: [] });
+const lcBlank = () => ({ id: '', title: '', regime: 'oz', principal: '', due: '', end: '', rateMode: 'ecb', rate: '', premium: '', pausal: true, interestFirst: true, partials: [] });
 ui.lc = (() => { try { return Object.assign(lcBlank(), JSON.parse(localStorage.getItem(LCKEY)) || {}); } catch (e) { return lcBlank(); } })();
 const lcSaveDraft = () => { try { localStorage.setItem(LCKEY, JSON.stringify(ui.lc)); } catch (e) { } };
 const num = v => { const n = parseFloat(String(v ?? '').replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
@@ -2234,6 +2238,10 @@ const eur = n => (Math.round(n * 100) / 100).toLocaleString('sk-SK', { minimumFr
 const pct = n => n.toLocaleString('sk-SK', { maximumFractionDigits: 2 }) + ' %';
 const LCREG = { oz: ['Občianskoprávny vzťah (OZ)', 3], obz: ['Obchodný záväzkový vzťah (ObchZ)', 4], iny: ['Iný / zmluvná sadzba', 0] };
 
+/* zákonný príplatok k ECB: občianskoprávne 5 p. b. (§ 3 NV 87/1995), obchodné 9 p. b. (§ 1 ods. 2 NV 21/2013). Prázdne pole = automaticky.
+   Staršie prípady majú pri OZ uloženú pôvodnú predvolenú 9, ktorá je nad zákonnou sadzbou – berie sa ako automatická. */
+const lcAutoPrem = c => (c.regime === 'oz' ? 5 : 9);
+const lcPrem = c => { const n = num(c.premium); return !isFinite(n) || (c.regime === 'oz' && n === 9) ? lcAutoPrem(c) : n; };
 function lcCalc(c) {
   const P0 = num(c.principal), due = c.due, end = c.end || today();
   if (!(P0 > 0)) return { err: 'Zadaj výšku dlhu (istinu).' };
@@ -2242,7 +2250,7 @@ function lcCalc(c) {
   let annual, ecb = null, prem = 0;
   if (c.rateMode === 'fixed') { annual = num(c.rate); if (!(annual >= 0)) return { err: 'Zadaj ročnú sadzbu úroku v %.' }; }
   else {
-    prem = num(c.premium); if (!isFinite(prem)) prem = 9;
+    prem = lcPrem(c);
     ecb = ecbAt(addDays(due, 1)); if (!ecb) return { err: 'Pre dátum pred 2008 nemám sadzbu ECB – zadaj vlastnú ročnú sadzbu.' };
     annual = ecb[1] + prem;
   }
@@ -2258,13 +2266,14 @@ function lcCalc(c) {
   for (const p of parts) { if (p.d <= due) { const x = Math.min(p.a, P); P -= x; paid += p.a; rows.push({ t: 'pay', d: p.d, a: p.a, toI: 0, toP: x, left: p.a - x }); continue; } seg(p.d); pay(p.d, p.a); }
   seg(end);
   const perDay = P * annual / 100 / 365;
-  return { P0, due, end, annual, ecb, prem, rows, interest: I, totalAcc, principal: P, total: I + P, perDay, paid, over, days: diffDays(end, due), prescr: LCREG[c.regime][1] ? ymd(new Date(parse(due).getFullYear() + LCREG[c.regime][1], parse(due).getMonth(), parse(due).getDate())) : '' };
+  const pausal = c.regime === 'obz' && c.pausal !== false ? 40 : 0;   // § 2 NV 21/2013
+  return { P0, due, end, annual, ecb, prem, rows, pausal, interest: I, totalAcc, principal: P, total: I + P + pausal, perDay, paid, over, days: diffDays(end, due), prescr: LCREG[c.regime][1] ? ymd(new Date(parse(due).getFullYear() + LCREG[c.regime][1], parse(due).getMonth(), parse(due).getDate())) : '' };
 }
 function lcText(c, r) {
   const L = [`Výpočet úrokov z omeškania${c.title ? ' – ' + c.title : ''}`, `Istina: ${eur(r.P0)}`, `Splatnosť: ${fmtDate(r.due)} · výpočet ku dňu: ${fmtDate(r.end)} (${r.days} dní omeškania)`,
     r.ecb ? `Sadzba: základná sadzba ECB ${pct(r.ecb[1])} (platná k 1. dňu omeškania ${fmtDate(addDays(r.due, 1))}) + ${r.prem} p. b. = ${pct(r.annual)} p. a.` : `Sadzba: ${pct(r.annual)} p. a.`, ''];
   r.rows.forEach(x => L.push(x.t === 'seg' ? `${fmtDate(x.from)} – ${fmtDate(x.to)}: ${x.days} dní z ${eur(x.P)} = ${eur(x.acc)}` : `${fmtDate(x.d)}: úhrada ${eur(x.a)} (na úroky ${eur(x.toI)}, na istinu ${eur(x.toP)})`));
-  L.push('', `Úrok z omeškania spolu: ${eur(r.interest)}`, `Zostáva istina: ${eur(r.principal)}`, `Celkom na úhradu: ${eur(r.total)}`, `Úrok za každý ďalší deň: ${eur(r.perDay)}`);
+  L.push('', `Úrok z omeškania spolu: ${eur(r.interest)}`, `Zostáva istina: ${eur(r.principal)}`, ...(r.pausal ? [`Paušálna náhrada nákladov spojených s uplatnením pohľadávky: ${eur(r.pausal)}`] : []), `Celkom na úhradu: ${eur(r.total)}`, `Úrok za každý ďalší deň: ${eur(r.perDay)}`);
   return L.join('\n');
 }
 function lcResHtml() {
@@ -2274,9 +2283,9 @@ function lcResHtml() {
   const rows = r.rows.map(x => x.t === 'seg' ? `<div class="lc-r"><span>${fmtDate(x.from)} – ${fmtDate(x.to)}</span><span>${x.days} dní</span><span>${eur(x.P)}</span><b>${eur(x.acc)}</b></div>`
     : `<div class="lc-r pay"><span>${fmtDate(x.d)} · úhrada ${eur(x.a)}</span><span class="muted small" style="grid-column:span 2">na úroky ${eur(x.toI)} · na istinu ${eur(x.toP)}${x.left > 0.004 ? ' · preplatok ' + eur(x.left) : ''}</span><span></span></div>`).join('');
   return `<div class="lc-sum"><div><small>Úrok z omeškania</small><b>${eur(r.interest)}</b></div><div><small>Istina zostáva</small><b>${eur(r.principal)}</b></div><div class="tot"><small>Celkom na úhradu</small><b>${eur(r.total)}</b></div></div>
-  <p class="muted small" style="margin:10px 2px">Sadzba: ${rate} · omeškanie <b>${r.days}</b> dní · ďalej pribúda <b>${eur(r.perDay)}</b> denne${r.ecb ? ` · zdroj ECB: ${esc(ECB.src)}` : ''}</p>
+  <p class="muted small" style="margin:10px 2px">Sadzba: ${rate} · omeškanie <b>${r.days}</b> dní · ďalej pribúda <b>${eur(r.perDay)}</b> denne${r.pausal ? ` · v sume celkom je paušál <b>${eur(r.pausal)}</b>` : ''}${r.ecb ? ` · zdroj ECB: ${esc(ECB.src)}` : ''}</p>
   <details class="lc-det"><summary>Rozpis výpočtu</summary><div class="lc-tab"><div class="lc-r hd"><span>Obdobie</span><span>Dni</span><span>Istina</span><span>Úrok</span></div>${rows}</div></details>
-  <div class="row wrap" style="margin-top:10px"><button type="button" class="btn sm" data-act="lc-copy">📋 Kopírovať výpočet</button><button type="button" class="btn sm" data-act="lc-save">💾 Uložiť prípad</button>${r.prescr ? `<button type="button" class="btn sm" data-act="lc-prescr" data-date="${r.prescr}">📅 Premlčanie ${fmtDate(r.prescr)} do kalendára</button>` : ''}</div>`;
+  <div class="row wrap" style="margin-top:10px"><button type="button" class="btn sm" data-act="lc-copy">📋 Kopírovať výpočet</button><button type="button" class="btn sm primary" data-act="lc-trovy">⚖️ Vypočítať trovy z tejto istiny</button><button type="button" class="btn sm" data-act="lc-save">💾 Uložiť prípad</button>${r.prescr ? `<button type="button" class="btn sm" data-act="lc-prescr" data-date="${r.prescr}">📅 Premlčanie ${fmtDate(r.prescr)} do kalendára</button>` : ''}</div>`;
 }
 function lcPartialsHtml() {
   return (ui.lc.partials || []).map((p, i) => `<div class="lc-pr"><input type="date" data-lc="p:${i}:d" value="${esc(p.d)}"><input type="text" inputmode="decimal" placeholder="Suma €" data-lc="p:${i}:a" value="${esc(p.a)}"><button type="button" class="icon" data-act="lc-pdel" data-i="${i}" title="Odstrániť">✕</button></div>`).join('');
@@ -2295,28 +2304,102 @@ function lateCard() {
   const c = ui.lc, ecbTxt = ECB.at ? `ECB ${new Date(ECB.at).toLocaleDateString('sk-SK')} (automaticky)` : 'vstavaná tabuľka (čaká na aktualizáciu)';
   const last = ECB.rows[ECB.rows.length - 1];
   return `<section class="card lc" id="lc"><div class="ch"><h2>💶 Výpočet úrokov z omeškania</h2><button type="button" class="btn sm ghost" data-act="lc-new">Nový výpočet</button></div>
-  <p class="muted small">Úrok z omeškania sa počíta zo splatnej istiny jednoducho (bez úroku z úroku), podľa skutočného počtu dní/365. Sadzba = základná sadzba ECB k 1. dňu omeškania + príplatok (9 p. b.). Aktuálna sadzba ECB: <b>${pct(last[1])}</b> od ${fmtDate(last[0])} · zdroj: ${ecbTxt} <button type="button" class="linkbtn" data-act="lc-ecb">↻ aktualizovať</button></p>
-  <div class="lc-grid"><div class="lc-form"><div class="fgrid">
+  <p class="muted small">Úrok z omeškania sa počíta zo splatnej istiny jednoducho (bez úroku z úroku), podľa skutočného počtu dní/365. Sadzba = základná sadzba ECB k 1. dňu omeškania + zákonný príplatok, ktorý sa nastaví sám podľa typu vzťahu (občianskoprávny 5 p. b., obchodný 9 p. b.). Aktuálna sadzba ECB: <b>${pct(last[1])}</b> od ${fmtDate(last[0])} · zdroj: ${ecbTxt} <button type="button" class="linkbtn" data-act="lc-ecb">↻ aktualizovať</button></p>
+  <div class="lc-grid"><div class="lc-form">
+  <input type="file" id="lcpdf" hidden accept="application/pdf,.pdf" data-change="lc-pdf">
+  <button type="button" class="btn primary" data-act="lc-pdf-pick" style="width:100%;margin-bottom:12px">📄 Načítať z faktúry (PDF)</button>${lcNoteHtml()}
+  <div class="fgrid">
   <label class="fld"><span>Názov prípadu (nepovinné)</span><input data-lc="title" value="${esc(c.title)}" placeholder="napr. Faktúra č. 2024/015"></label>
   <label class="fld half"><span>Dlh (istina) v €</span><input type="text" inputmode="decimal" data-lc="principal" value="${esc(c.principal)}" placeholder="1 000,00"></label>
   <label class="fld half"><span>Splatnosť (posledný deň lehoty)</span><input type="date" data-lc="due" value="${esc(c.due)}"></label>
   <label class="fld half"><span>Počítať do dňa</span><span class="lc-endrow"><input type="date" data-lc="end" value="${esc(c.end)}"><button type="button" class="btn sm" data-act="lc-today" title="Vždy dnešný deň">dnes</button></span></label>
   <label class="fld half"><span>Typ vzťahu</span><select data-lc="regime">${Object.entries(LCREG).map(([k, v]) => `<option value="${k}" ${c.regime === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
   <label class="fld half"><span>Sadzba</span><select data-lc="rateMode"><option value="ecb" ${c.rateMode === 'ecb' ? 'selected' : ''}>ECB + príplatok (zákonná)</option><option value="fixed" ${c.rateMode === 'fixed' ? 'selected' : ''}>Vlastná / zmluvná sadzba</option></select></label>
-  <label class="fld half" ${c.rateMode === 'ecb' ? '' : 'hidden'} data-lcshow="ecb"><span>Príplatok k ECB (p. b.)</span><input type="text" inputmode="decimal" data-lc="premium" value="${esc(c.premium)}"></label>
+  <label class="fld half" ${c.rateMode === 'ecb' ? '' : 'hidden'} data-lcshow="ecb"><span>Príplatok k ECB (p. b.)</span><input type="text" inputmode="decimal" data-lc="premium" value="${c.regime === 'oz' && num(c.premium) === 9 ? '' : esc(c.premium)}" placeholder="automaticky: ${lcAutoPrem(c)}"></label>
   <label class="fld half" ${c.rateMode === 'fixed' ? '' : 'hidden'} data-lcshow="fixed"><span>Sadzba % ročne</span><input type="text" inputmode="decimal" data-lc="rate" value="${esc(c.rate)}" placeholder="napr. 12"></label>
+  ${c.regime === 'obz' ? `<label class="lc-chk fld"><span style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-weight:500"><input type="checkbox" data-lc="pausal" ${c.pausal !== false ? 'checked' : ''}> Pripočítať paušálnu náhradu 40 € (dlžník je podnikateľ)</span></label>` : ''}
   <label class="fld"><span>Čiastočné úhrady</span><div id="lcparts">${lcPartialsHtml()}</div><button type="button" class="btn sm" data-act="lc-padd" style="align-self:flex-start">＋ Pridať úhradu</button>
   <label class="lc-chk"><input type="checkbox" data-lc="interestFirst" ${c.interestFirst ? 'checked' : ''}> Úhrady sa započítavajú najprv na úroky, potom na istinu</label></label>
   </div></div><div class="lc-out"><div id="lcres">${lcResHtml()}</div></div></div>${lcCases()}
   <p class="muted small" style="margin-top:14px">Orientačný výpočet – nenahrádza právne posúdenie. Skontroluj aktuálne znenie predpisov (Slov-Lex), prípadné zmluvné dojednania a trovy.</p></section>`;
 }
+/* ---------- údaje z faktúry v PDF (spracuje sa len v tomto zariadení, nikam sa neposiela) ---------- */
+async function pdfLines(blob) {
+  await loadScript('vendor/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise, lines = [];
+  for (let p = 1; p <= Math.min(pdf.numPages, 5); p++) {
+    const rows = [];   // text rozdelený do riadkov podľa výšky na stránke
+    for (const it of (await (await pdf.getPage(p)).getTextContent()).items) {
+      if (!it.str.trim()) continue;
+      const x = it.transform[4], y = it.transform[5];
+      let r = rows.find(r => Math.abs(r.y - y) < 3); if (!r) rows.push(r = { y, c: [] });
+      r.c.push({ x, s: it.str });
+    }
+    rows.sort((a, b) => b.y - a.y).forEach(r => lines.push(r.c.sort((a, b) => a.x - b.x).map(c => c.s).join(' ').replace(/\s+/g, ' ').trim()));
+  }
+  return lines;
+}
+const INV_MONTHS = ['januar', 'februar', 'mar', 'april', 'maj', 'jun', 'jul', 'august', 'septemb', 'oktob', 'novemb', 'decemb'];
+function invDates(t) {
+  const out = [], re = /\b(\d{4})-(\d\d)-(\d\d)\b|\b(\d{1,2})\s?[./]\s?(\d{1,2})\s?[./]\s?(20\d\d)\b|\b(\d{1,2})\.?\s(januar|februar|mar|april|maj|jun|jul|august|septemb|oktob|novemb|decemb)[a-z]*\s(20\d\d)\b/g;
+  for (const m of t.matchAll(re)) {
+    const y = +(m[1] || m[6] || m[9]), mo = m[1] ? +m[2] : m[4] ? +m[5] : INV_MONTHS.indexOf(m[8]) + 1, d = +(m[3] || m[4] || m[7]), x = new Date(y, mo - 1, d);
+    if (x.getMonth() === mo - 1 && x.getDate() === d) out.push(ymd(x));
+  }
+  return out;
+}
+function invAmounts(t) {
+  const clean = t.replace(/\b\d{1,2}\s?[./]\s?\d{1,2}\s?[./]\s?20\d\d\b/g, ' ');   // dátumy nie sú sumy
+  return [...clean.matchAll(/(?<![\d.,])((?:\d{1,3}(?:[ .,]\d{3})+|\d+)(?:[.,]\d{2}(?![\d])|(?=\s?(?:€|eur\b))))/g)]
+    .map(m => { const v = m[1].replace(/ /g, ''), dec = /[.,]\d{2}$/.test(v); return parseFloat(dec ? v.slice(0, -3).replace(/[.,]/g, '') + '.' + v.slice(-2) : v.replace(/[.,]/g, '')); }).filter(n => n > 0);
+}
+function parseInvoice(lines) {
+  const norm = lines.map(l => l.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u00a0/g, ' ').toLowerCase());
+  const out = { amount: 0, amountLine: '', due: '', dueLine: '', title: '', business: false, foreign: false };
+  /* suma: najprv „na úhradu“, potom „celkom s DPH“, nakoniec „spolu/celkom“; pri viacerých zhodách vyhráva spodnejšia */
+  for (const re of [/k uhrade|na uhradu|uhradit|k zaplateniu|amount due/, /(celkom|spolu|suma|cena).{0,12}s dph|celkova (suma|cena)|(suma|cena) celkom|fakturovana suma|total/, /\b(spolu|celkom)\b/]) {
+    for (let i = norm.length - 1; i >= 0 && !out.amount; i--) {
+      const m = norm[i].match(re); if (!m || /bez dph/.test(norm[i])) continue;
+      for (let j = i; j <= i + 2 && j < norm.length; j++) {
+        const a = invAmounts(j === i ? norm[i].slice(m.index) : norm[j]);
+        if (a.length) { out.amount = a[a.length - 1]; out.amountLine = lines[i] + (j > i ? ' / ' + lines[j] : ''); break; }
+      }
+    }
+    if (out.amount) break;
+  }
+  /* splatnosť: dátum za slovom „splatnosť“, inak v riadkoch pod ním (tam je to najneskorší dátum) */
+  for (let i = 0; i < norm.length && !out.due; i++) {
+    const m = norm[i].match(/splatn|uhradte do|zaplatte do|due date/); if (!m) continue;
+    const same = invDates(norm[i].slice(m.index));
+    if (same.length) { out.due = same[0]; out.dueLine = lines[i]; break; }
+    for (let j = i + 1; j <= i + 2 && j < norm.length; j++) { const d = invDates(norm[j]).sort(); if (d.length) { out.due = d[d.length - 1]; out.dueLine = lines[i] + ' / ' + lines[j]; break; } }
+  }
+  const all = norm.join('\n'), no = all.match(/faktura[^\d\n]{0,25}?(\d[\da-z\/-]{2,})/);
+  if (no) out.title = 'Faktúra č. ' + no[1].toUpperCase();
+  out.business = new Set([...all.matchAll(/\bico\s*:?\s*(\d{2}\s?\d{3}\s?\d{3})\b/g)].map(m => m[1].replace(/\s/g, ''))).size >= 2;
+  out.foreign = /\bczk\b|\bkc\b|\busd\b|\bhuf\b|\bpln\b/.test(all) && !/€|\beur\b/.test(all);
+  return out;
+}
+async function lcFromPdf(file) {
+  toast('⏳ Čítam faktúru…');
+  const lines = await pdfLines(file);
+  if (lines.join('').length < 30) return toast('⚠️ V PDF nie je text (naskenovaný obrázok) – sumu a splatnosť zadaj ručne.');
+  const f = parseInvoice(lines);
+  if (!f.amount && !f.due) return toast('⚠️ Sumu ani splatnosť som vo faktúre nenašiel – zadaj ich ručne.');
+  if (f.foreign) return toast('⚠️ Faktúra nie je v eurách – kalkulačka počíta len v €.');
+  ui.lc = Object.assign(lcBlank(), { title: f.title || file.name.replace(/\.pdf$/i, ''), principal: f.amount ? f.amount.toFixed(2).replace('.', ',') : '', due: f.due, regime: f.business ? 'obz' : 'oz' });
+  ui.lcNote = { file: file.name, ...f }; lcSaveDraft(); render(); toast('✅ Údaje z faktúry doplnené – skontroluj ich');
+}
+const lcNoteHtml = () => { const n = ui.lcNote; if (!n) return ''; const row = (l, v, src) => v ? `<div><b>${l}: ${v}</b><br><span class="muted">z riadku „${esc(src.slice(0, 120))}“</span></div>` : `<div style="color:var(--bad)"><b>${l}: nenašiel som – zadaj ručne</b></div>`;
+  return `<div class="res small" style="margin:0 0 12px;display:flex;flex-direction:column;gap:6px"><div>📄 <b>${esc(n.file)}</b> – skontroluj, či sedí:</div>${row('Suma', n.amount ? eur(n.amount) : '', n.amountLine)}${row('Splatnosť', n.due ? fmtDate(n.due) : '', n.dueLine)}${n.business ? '<div class="muted">Na faktúre sú dve IČO, preto som nastavil obchodný vzťah.</div>' : ''}</div>`; };
+CH['lc-pdf'] = async el => { const f = el.files[0]; el.value = ''; if (!f) return; try { await lcFromPdf(f); } catch (e) { logErr('faktúra', e); toast('⚠️ PDF sa nepodarilo prečítať'); } };
 function lcUpd() { const el = $('#lcres'); if (el) el.innerHTML = lcResHtml() }
 function lcFromEl(el) {
   const k = el.dataset.lc, c = ui.lc;
   if (k.startsWith('p:')) { const [, i, f] = k.split(':'); if (c.partials[+i]) c.partials[+i][f] = el.value; }
   else c[k] = el.type === 'checkbox' ? el.checked : el.value;
   if (k === 'rateMode') { document.querySelectorAll('[data-lcshow]').forEach(x => { x.hidden = x.dataset.lcshow !== c.rateMode; }); }
-  lcSaveDraft(); lcUpd();
+  lcSaveDraft(); if (k === 'regime') return render(); lcUpd();
 }
 document.addEventListener('input', e => { if (e.target.dataset?.lc && e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') lcFromEl(e.target); });
 document.addEventListener('change', e => { if (e.target.dataset?.lc) lcFromEl(e.target); });
@@ -2324,8 +2407,15 @@ Object.assign(A, {
   'lc-today': () => { ui.lc.end = ''; lcSaveDraft(); render(); },
   'lc-padd': () => { ui.lc.partials.push({ d: today(), a: '' }); lcSaveDraft(); render(); },
   'lc-pdel': el => { ui.lc.partials.splice(+el.dataset.i, 1); lcSaveDraft(); render(); },
-  'lc-new': () => { ui.lc = lcBlank(); lcSaveDraft(); render(); },
+  'lc-new': () => { ui.lcNote = null; ui.lc = lcBlank(); lcSaveDraft(); render(); },
   'lc-ecb': () => ecbRefresh(true),
+  'lc-pdf-pick': () => $('#lcpdf').click(),
+  'lc-trovy': () => {
+    const c = ui.lc, r = lcCalc(c); if (r.err) return toast(r.err);
+    const h = r.principal > 0 ? r.principal : r.P0;
+    ui.tr = Object.assign(trBlank(), { title: c.title, value: String(r2(h)).replace('.', ','), obch: c.regime === 'obz', acts: [{ k: 'prev', n: 1 }, { k: 'pz', n: 1 }, { k: 'pod', n: 1 }] });
+    trSaveDraft(); render(); document.getElementById('tr')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); toast('Trovy predvyplnené: prevzatie, predžalobná výzva a žaloba');
+  },
   'lc-copy': async () => { const r = lcCalc(ui.lc); if (r.err) return toast(r.err); try { await navigator.clipboard.writeText(lcText(ui.lc, r)); toast('Výpočet skopírovaný do schránky'); } catch (e) { toast('Kopírovanie sa nepodarilo'); } },
   'lc-save': () => {
     const c = ui.lc; if (!(num(c.principal) > 0) || !c.due) return toast('Najprv zadaj dlh a splatnosť.');
@@ -2334,8 +2424,8 @@ Object.assign(A, {
     if (ex) Object.assign(ex, rec); else { rec.id = uid(); S.claims.push(rec); c.id = rec.id; c.title = rec.title; }
     lcSaveDraft(); save(); render(); toast('Prípad uložený – úroky sa v ňom prepočítavajú automaticky každý deň');
   },
-  'lc-load': el => { const k = S.claims.find(x => x.id === el.dataset.id); if (!k) return; ui.lc = Object.assign(lcBlank(), JSON.parse(JSON.stringify(k))); lcSaveDraft(); render(); document.getElementById('lc')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
-  'lc-del': el => { if (!confirm('Zmazať tento uložený prípad?')) return; const id = el.dataset.id; S.claims = S.claims.filter(x => x.id !== id); if (ui.lc.id === id) ui.lc.id = ''; save(); render(); },
+  'lc-load': el => { const k = S.claims.find(x => x.id === el.dataset.id); if (!k) return; ui.lcNote = null; ui.lc = Object.assign(lcBlank(), JSON.parse(JSON.stringify(k))); lcSaveDraft(); render(); document.getElementById('lc')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+  'lc-del': async el => { if (!await ask('Zmazať tento uložený prípad?')) return; const id = el.dataset.id; S.claims = S.claims.filter(x => x.id !== id); if (ui.lc.id === id) ui.lc.id = ''; save(); render(); },
   'lc-prescr': el => evForm(null, el.dataset.date)
 });
 const renderLc0 = render;
@@ -2357,8 +2447,23 @@ const TRCRIM = k => /^(t24|t12|t8|t6|pr)$/.test(k);
 const TRACT_CIV = [['prev', 'Prevzatie a príprava zastúpenia (vrátane prvej porady)', 1], ['pod', 'Písomné podanie (žaloba, návrh, vyjadrenie k veci)', 1], ['poj', 'Účasť na pojednávaní – za každé začaté 2 hodiny', 1], ['pojv', 'Pojednávanie, na ktorom sa len vyhlási rozhodnutie', .5], ['poj0', 'Pojednávanie odročené bez prejednania veci', .25], ['por', 'Ďalšia porada s klientom – za každú skončenú hodinu', 1], ['porK', 'Ďalšia porada s klientom – kratšia ako 1 hodina', .5], ['rok', 'Rokovanie s protistranou – za každú skončenú hodinu', 1], ['rokK', 'Rokovanie s protistranou – kratšie ako 1 hodina', .5], ['pz', 'Predžalobná výzva', 1], ['roz', 'Právny rozbor', 1], ['opr', 'Odvolanie / dovolanie / obnova konania', 1], ['opru', 'Odvolanie proti uzneseniu (nie vo veci samej) a vyjadrenie k nemu', .5], ['list', 'Listina o právnom úkone (zmluva, plná moc…)', 1], ['exe', 'Úkon v exekučnom konaní', .5], ['pol', 'Iný úkon s polovičnou sadzbou', .5]];
 const TRACT_CRIM = [['prev', 'Prevzatie a príprava obhajoby (vrátane prvej porady)', 1], ['pod', 'Písomné podanie k veci samej', 1], ['ucas', 'Účasť na vyšetrovacom úkone / pojednávaní – za každé začaté 2 hodiny', 1], ['por', 'Ďalšia porada s klientom – za každú skončenú hodinu', 2 / 3], ['rok', 'Rokovanie s protistranou – za každú skončenú hodinu', 2 / 3], ['porK', 'Porada / rokovanie kratšie ako 1 hodina', 1 / 3], ['opr', 'Odvolanie / dovolanie / obnova konania', 1], ['dz', 'Účasť na verejnom zasadnutí (okrem odvolania)', .5], ['dp', 'Návrh na zabezpečenie dôkazu / odvolanie proti uzneseniu', .5], ['vyh', 'Len vyhlásenie rozhodnutia / odročené bez prejednania', .25], ['dvt', 'Schválená dohoda o vine a treste pred podaním obžaloby (4× sadzba)', 4], ['list', 'Listina o právnom úkone', 1]];
 const trActs = k => TRCRIM(k) ? TRACT_CRIM : TRACT_CIV;
-const trBlank = () => ({ id: '', title: '', kind: 'tab', value: '', others: '', vz: '1586', vzTr: '1252', acts: [{ k: 'prev', n: 1 }, { k: 'pod', n: 1 }], persons: 1, raise: '0', vat: false, vatRate: '23', travel: '0', travelCost: '', fee: '', other: '', success: '100' });
-ui.tr = (() => { try { return Object.assign(trBlank(), JSON.parse(localStorage.getItem(TRKEY)) || {}); } catch (e) { return trBlank(); } })();
+/* výpočtový základ = priemerná mzda za 1. polrok predchádzajúceho roka; trestné a priestupkové veci o 3 roky starší */
+const TRVZ = { 2023: 1252, 2024: 1373, 2025: 1484, 2026: 1586, 2027: 1659 };
+const trAutoVz = c => TRVZ[(+c.rok || new Date().getFullYear()) - (TRCRIM(c.kind) ? 3 : 0)];
+/* súdny poplatok: položka 1 písm. a) zákona 71/1992 Zb. (6 %, min. 25 €, max. 25 000 €, obchodné 50 000 €); § 6 ods. 3 elektronicky; § 11c upomínacie konanie */
+const TRFEE = { zal: 'Automaticky: žaloba (6 %)', el: 'Automaticky: žaloba podaná elektronicky', upo: 'Automaticky: upomínacie konanie (3 %)', man: 'Zadám sám' };
+function trCourt(c, value) {
+  if (!c.feeMode || c.feeMode === 'man' || TRK[c.kind][1] !== 'tab') return num(c.fee) || 0;
+  let f = Math.min(c.obch ? 50000 : 25000, Math.max(25, Math.floor(value) * (c.feeMode === 'upo' ? .03 : .06)));
+  if (c.feeMode === 'el') f -= Math.min(50, f / 2);
+  return Math.floor(f * 2 + 1e-9) / 2;   // zaokrúhlenie nadol na celé euro alebo 50 centov (§ 7a)
+}
+const trBlank = () => ({ id: '', title: '', kind: 'tab', value: '', others: '', rok: String(new Date().getFullYear()), vz: '', vzTr: '', feeMode: 'zal', obch: false, acts: [{ k: 'prev', n: 1 }, { k: 'pod', n: 1 }], persons: 1, raise: '0', vat: false, vatRate: '23', travel: '0', travelCost: '', fee: '', other: '', success: '100' });
+ui.tr = (() => { try {
+  const d = JSON.parse(localStorage.getItem(TRKEY)) || null;
+  if (d && !d.rok) { if (d.vz === '1586') d.vz = ''; if (d.vzTr === '1252') d.vzTr = ''; d.feeMode = 'man'; }   // rozpracovaný výpočet zo staršej verzie
+  return Object.assign(trBlank(), d || {});
+} catch (e) { return trBlank(); } })();
 const trSaveDraft = () => { try { localStorage.setItem(TRKEY, JSON.stringify(ui.tr)); } catch (e) { } };
 const r2 = x => Math.round(x * 100) / 100;
 function trBase(h) {
@@ -2370,8 +2475,8 @@ function trBase(h) {
   return 486.29 + 6.64 * up(h - 33193.92, 3319.39);
 }
 function trCalc(c) {
-  const K = TRK[c.kind], crim = TRCRIM(c.kind), vz = num(crim ? c.vzTr : c.vz);
-  if (!(vz > 0)) return { err: 'Zadaj výpočtový základ (€).' };
+  const K = TRK[c.kind], crim = TRCRIM(c.kind), vz = num(crim ? c.vzTr : c.vz) || trAutoVz(c);
+  if (!(vz > 0)) return { err: 'Pre tento rok výpočtový základ nepoznám – zadaj ho ručne (€).' };
   let base, baseNote = '', hs = [];
   if (K[1] === 'tab') {
     const h = num(c.value); if (!(h > 0)) return { err: 'Zadaj tarifnú hodnotu (hodnotu veci / výšku plnenia).' };
@@ -2389,7 +2494,7 @@ function trCalc(c) {
   const flat = count * vz / 100, lost = (num(c.travel) || 0) * vz / 60, trav = num(c.travelCost) || 0;
   const vatRate = c.vat ? (num(c.vatRate) || 0) : 0;
   const net = feeP + flat + lost + trav, vat = net * vatRate / 100;
-  const court = num(c.fee) || 0, oth = num(c.other) || 0;
+  const court = trCourt(c, hs.reduce((a, b) => a + b, 0)), oth = num(c.other) || 0;
   const total = net + vat + court + oth, succ = Math.min(100, Math.max(0, isFinite(num(c.success)) ? num(c.success) : 100));
   return { base, baseNote, rate, raisePct, persons, personF, rows, count, fee, feeP, flat, lost, trav, vat, vatRate, net, court, oth, total, succ, claim: total * succ / 100, vz, crim, hs };
 }
@@ -2426,21 +2531,23 @@ function trCases() {
 function trCard() {
   const c = ui.tr, crim = TRCRIM(c.kind), isTab = TRK[c.kind][1] === 'tab';
   return `<section class="card lc" id="tr"><div class="ch"><h2>⚖️ Výpočet trov právneho zastúpenia</h2><button type="button" class="btn sm ghost" data-act="tr-new">Nový výpočet</button></div>
-  <p class="muted small">Tarifná odmena advokáta podľa vyhlášky č. 655/2004 Z. z. (znenie od 1. 1. 2024): základná sadzba × úkony právnej služby + paušálna náhrada výdavkov (1/100 výpočtového základu za úkon) + DPH. Výpočtový základ pre rok 2026 je 1 586 € (trestné a priestupkové veci 1 252 €) – pre iný rok ho prepíš.</p>
+  <p class="muted small">Výpočtový základ sa doplní sám podľa roka, v ktorom sa robili úkony, a súdny poplatok sa vypočíta z hodnoty sporu. Tarifná odmena advokáta podľa vyhlášky č. 655/2004 Z. z. (znenie od 1. 1. 2024): základná sadzba × úkony právnej služby + paušálna náhrada výdavkov (1/100 výpočtového základu za úkon) + DPH.</p>
   <div class="lc-grid"><div class="lc-form"><div class="fgrid">
   <label class="fld"><span>Názov (nepovinné)</span><input data-tr="title" value="${esc(c.title)}" placeholder="napr. Žaloba o zaplatenie"></label>
   <label class="fld"><span>Druh veci</span><select data-tr="kind">${Object.entries(TRK).map(([k, v]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${esc(v[0])}</option>`).join('')}</select></label>
   <label class="fld half" ${isTab ? '' : 'hidden'} data-trshow="tab"><span>Tarifná hodnota v €</span><input type="text" inputmode="decimal" data-tr="value" value="${esc(c.value)}" placeholder="napr. 5 000"></label>
   <label class="fld half" ${isTab ? '' : 'hidden'} data-trshow="tab"><span>Spojené veci – ďalšie hodnoty (;)</span><input data-tr="others" value="${esc(c.others)}" placeholder="nepovinné"></label>
-  <label class="fld half" ${crim ? 'hidden' : ''} data-trshow="civ"><span>Výpočtový základ (€)</span><input type="text" inputmode="decimal" data-tr="vz" value="${esc(c.vz)}"></label>
-  <label class="fld half" ${crim ? '' : 'hidden'} data-trshow="crim"><span>Výpočtový základ – trestné (€)</span><input type="text" inputmode="decimal" data-tr="vzTr" value="${esc(c.vzTr)}"></label>
+  <label class="fld half"><span>Rok úkonov</span><select data-tr="rok">${Object.keys(TRVZ).map(y => `<option ${String(c.rok) === y ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+  <label class="fld half" ${crim ? 'hidden' : ''} data-trshow="civ"><span>Výpočtový základ (€)</span><input type="text" inputmode="decimal" data-tr="vz" value="${esc(c.vz)}" placeholder="automaticky: ${TRCRIM(c.kind) ? '' : trAutoVz(c) || '?'}"></label>
+  <label class="fld half" ${crim ? '' : 'hidden'} data-trshow="crim"><span>Výpočtový základ – trestné (€)</span><input type="text" inputmode="decimal" data-tr="vzTr" value="${esc(c.vzTr)}" placeholder="automaticky: ${TRCRIM(c.kind) ? trAutoVz(c) || '?' : ''}"></label>
   <label class="fld half"><span>Zvýšenie sadzby % (max. 50)</span><input type="text" inputmode="decimal" data-tr="raise" value="${esc(c.raise)}" title="Mimoriadne obťažné, časovo náročné úkony, cudzie právo alebo jazyk (§ 13 ods. 5)"></label>
   <label class="fld"><span>Úkony právnej služby</span><div id="tracts">${trActsHtml()}</div><button type="button" class="btn sm" data-act="tr-aadd" style="align-self:flex-start">＋ Pridať úkon</button></label>
   <label class="fld half"><span>Počet zastúpených osôb</span><input type="number" min="1" data-tr="persons" value="${esc(c.persons)}"></label>
   <label class="fld half"><span>Úspech v spore %</span><input type="text" inputmode="decimal" data-tr="success" value="${esc(c.success)}"></label>
   <label class="fld half"><span>Cesta mimo sídla (polhodiny)</span><input type="number" min="0" data-tr="travel" value="${esc(c.travel)}"></label>
   <label class="fld half"><span>Cestovné (€)</span><input type="text" inputmode="decimal" data-tr="travelCost" value="${esc(c.travelCost)}"></label>
-  <label class="fld half"><span>Súdny poplatok (€)</span><input type="text" inputmode="decimal" data-tr="fee" value="${esc(c.fee)}"></label>
+  <label class="fld half" ${isTab ? '' : 'hidden'}><span>Súdny poplatok</span><select data-tr="feeMode">${Object.entries(TRFEE).map(([k, v]) => `<option value="${k}" ${(c.feeMode || 'man') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+  <label class="fld half" ${!isTab || (c.feeMode || 'man') === 'man' ? '' : 'hidden'}><span>Súdny poplatok (€)</span><input type="text" inputmode="decimal" data-tr="fee" value="${esc(c.fee)}"></label>
   <label class="fld half"><span>Ostatné výdavky (€)</span><input type="text" inputmode="decimal" data-tr="other" value="${esc(c.other)}" placeholder="znalec, ..."></label>
   <label class="lc-chk fld"><span style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-weight:500;color:var(--muted);font-size:13px"><input type="checkbox" data-tr="vat" ${c.vat ? 'checked' : ''}> Advokát je platiteľ DPH – sadzba <input type="text" inputmode="decimal" data-tr="vatRate" value="${esc(c.vatRate)}" style="width:64px;padding:4px 8px"> %</span></label>
   </div></div><div class="lc-out"><div id="trres">${trResHtml()}</div></div></div>${trCases()}
@@ -2451,6 +2558,7 @@ function trFromEl(el) {
   const k = el.dataset.tr, c = ui.tr;
   if (k.startsWith('a:')) { const [, i, f] = k.split(':'); if (c.acts[+i]) c.acts[+i][f] = el.value; }
   else c[k] = el.type === 'checkbox' ? el.checked : el.value;
+  if (k === 'rok' || k === 'feeMode') { trSaveDraft(); render(); return; }
   if (k === 'kind') { const l = trActs(c.kind).map(t => t[0]); c.acts.forEach(a => { if (!l.includes(a.k)) a.k = l[0]; }); trSaveDraft(); render(); return; }
   trSaveDraft(); trUpd();
 }
@@ -2469,7 +2577,7 @@ Object.assign(A, {
     trSaveDraft(); save(); render(); toast('Výpočet uložený');
   },
   'tr-load': el => { const k = S.tcases.find(x => x.id === el.dataset.id); if (!k) return; ui.tr = Object.assign(trBlank(), JSON.parse(JSON.stringify(k))); trSaveDraft(); render(); document.getElementById('tr')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
-  'tr-del': el => { if (!confirm('Zmazať tento uložený výpočet?')) return; const id = el.dataset.id; S.tcases = S.tcases.filter(x => x.id !== id); if (ui.tr.id === id) ui.tr.id = ''; save(); render(); }
+  'tr-del': async el => { if (!await ask('Zmazať tento uložený výpočet?')) return; const id = el.dataset.id; S.tcases = S.tcases.filter(x => x.id !== id); if (ui.tr.id === id) ui.tr.id = ''; save(); render(); }
 });
 
 
@@ -2595,7 +2703,7 @@ Object.assign(CH, {
   'dev-flag': el => { DEVFLAGS[el.dataset.k] = el.checked; devSaveFlags(); devApply(); },
   'dev-import': async el => {
     const f = el.files[0]; el.value = ''; if (!f) return;
-    try { const j = JSON.parse(await f.text()); if (!j || typeof j !== 'object' || !Array.isArray(j.tasks)) throw new Error('Súbor nevyzerá ako záloha Iustitia.'); if (!confirm('Nahradiť všetky aktuálne dáta dátami zo súboru? Odporúčame najprv urobiť export.')) return; S = Object.assign(blank(), j, { settings: Object.assign(blank().settings, j.settings) }); save(); render(); toast('Stav importovaný'); }
+    try { const j = JSON.parse(await f.text()); if (!j || typeof j !== 'object' || !Array.isArray(j.tasks)) throw new Error('Súbor nevyzerá ako záloha Iustitia.'); if (!await ask('Nahradiť všetky aktuálne dáta dátami zo súboru? Odporúčame najprv urobiť export.')) return; S = Object.assign(blank(), j, { settings: Object.assign(blank().settings, j.settings) }); save(); render(); toast('Stav importovaný'); }
     catch (e) { toast('Import zlyhal: ' + e.message); }
   }
 });
@@ -3116,7 +3224,7 @@ Object.assign(A, {
   'note-add': () => { const n = { id: uid(), title: '', body: '', html: '', subjectId: ui.noteSubj && ui.noteSubj !== 'none' ? ui.noteSubj : '', updated: Date.now(), created: Date.now(), pg: {} }; S.notes.push(n); ui.noteSel = n.id; ui.noteNone = false; save(); render(); $('.nt')?.focus(); },
   'note-sel': el => { if (nTimer) flushNote(); ui.noteSel = el.dataset.id; ui.noteNone = false; render(); },
   'note-back': () => { if (nTimer) flushNote(); ui.noteSel = null; ui.noteNone = true; render(); },
-  'note-del': () => { if (!confirm('Zmazať túto poznámku?')) return; try { localStorage.removeItem(nverKey(ui.noteSel)); } catch (e) { } S.notes = S.notes.filter(n => n.id !== ui.noteSel); ui.noteSel = null; ui.noteNone = false; save(); render(); }
+  'note-del': async () => { if (!await ask('Zmazať túto poznámku?', 'Zmazať')) return; try { localStorage.removeItem(nverKey(ui.noteSel)); } catch (e) { } S.notes = S.notes.filter(n => n.id !== ui.noteSel); ui.noteSel = null; ui.noteNone = false; save(); render(); }
 });
 document.addEventListener('input', e => { if (e.target.id !== 'ned') return; fixFonts(); const ed = NE(); if (ed.firstChild && ed.firstChild.nodeType === 3) normRoot(); drawNavSoon(); });
 document.addEventListener('selectionchange', () => { const ed = NE(); if (ed && document.activeElement === ed) updRibbon(); });
@@ -3310,3 +3418,53 @@ function nInit() {
 const renderN0 = render;
 render = function () { renderN0(); if (route === 'poznamky') { try { nInit(); } catch (e) { logErr('poznamky', e); } } };
 window.addEventListener('resize', () => { if (route === 'poznamky') applyPaper(); });
+
+/* ====================== SPRÁVANIE AKO APPKA NA TELEFÓNE ====================== */
+function ask(msg, yes = 'Potvrdiť') {
+  return new Promise(res => {
+    const d = Object.assign(document.createElement('dialog'), { className: 'modal ask' });
+    d.innerHTML = `<p>${esc(msg)}</p><div class="row end"><button type="button" class="btn ghost" data-n>Zrušiť</button><button type="button" class="btn danger" data-y>${esc(yes)}</button></div>`;
+    let ok = false;
+    d.querySelector('[data-y]').onclick = () => { ok = true; d.close(); };
+    d.querySelector('[data-n]').onclick = () => d.close();
+    d.addEventListener('close', () => { d.remove(); res(ok); });
+    document.body.append(d); d.showModal();
+  });
+}
+const isPhone = () => matchMedia('(max-width:820px)').matches;
+/* tlačidlo / gesto Späť: najprv zavrie otvorené okno alebo poznámku, až potom mení obrazovku */
+let dlgSeq = 0;
+const showModal0 = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function () {
+  showModal0.call(this); if (!isPhone()) return;
+  const id = ++dlgSeq; this.dataset.iu = id; history.pushState({ iuDlg: id }, '');
+  this.addEventListener('close', () => { if (history.state?.iuDlg === id) history.back(); }, { once: true });
+};
+addEventListener('popstate', () => {
+  const d = [...document.querySelectorAll('dialog[open][data-iu]')].pop();
+  if (d) {
+    const id = +d.dataset.iu; if (history.state?.iuDlg === id) return;
+    history.pushState({ iuDlg: id }, '');   // ak okno odmietne zatvorenie (neuložené zmeny), ostane všetko tak ako bolo
+    if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close();
+    return;
+  }
+  if (isPhone() && !history.state?.iuNote && $('.nwrap.edit')) $('.nback')?.click();
+});
+const renderApp0 = render;
+render = function () {
+  renderApp0();
+  if (!isPhone() || document.querySelector('dialog[open]')) return;
+  const editing = !!$('.nwrap.edit');
+  if (editing && !history.state?.iuNote) history.pushState({ iuNote: 1 }, '');
+  else if (!editing && history.state?.iuNote) history.back();
+};
+/* prepínanie sekcií neukladá dlhú históriu: Späť zo sekcie vedie na Prehľad a potom von z appky */
+document.addEventListener('click', e => {
+  const a = e.target.closest?.('.side nav a[href^="#"], #moresheet a[href^="#"]');
+  if (!a || !isPhone()) return;
+  const href = a.getAttribute('href'), go = () => (route === 'prehlad' ? (location.hash = href) : location.replace(href));
+  if (history.state?.iuDlg) {   // z ponuky „Viac“: najprv odstráň záznam otvoreného okna z histórie
+    e.preventDefault(); history.replaceState(null, ''); addEventListener('popstate', go, { once: true }); history.back(); return;
+  }
+  if (route !== 'prehlad') { e.preventDefault(); go(); }
+});
